@@ -1,5 +1,7 @@
 # bxum
 
+[![BloodPkg](https://bloodpkg.org/badge/ryuzcorp/bxum.svg)](https://bloodpkg.org/pkg/ryuzcorp/bxum/)
+
 A web framework for [Blood](https://blood-lang.org/), and a rewrite of [axum](https://github.com/tokio-rs/axum) in it: routing, extractors, responses, middleware, WebSockets, server-sent events, and the HTTP/1.1 server underneath. It uses Blood's standard library and nothing else.
 
 [Documentation](https://bxum.bloodpkgs.org/), with a page for every type and example.
