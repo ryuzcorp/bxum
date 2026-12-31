@@ -26,7 +26,7 @@
 /// Not covered: live props, and Precognition's checks of a form before it is sent.
 Package {
     name: "bxum.inertia"
-    version: "0.8.0"
+    version: "0.8.1"
     src: "src"
     caps: [.Clock, .Fs, .Net, .Random, .Scheduler, .Stdio]
     test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]

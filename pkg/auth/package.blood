@@ -11,7 +11,7 @@
 /// credential tables anywhere in the schema or API.
 Package {
     name: "bxum.auth"
-    version: "0.8.0"
+    version: "0.8.1"
     src: "src"
     caps: [.Clock, .Fs, .Net, .Random, .Scheduler]
     test_caps: [.Clock, .Fs, .Net, .Random, .Scheduler]

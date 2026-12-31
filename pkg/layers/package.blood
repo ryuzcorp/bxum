@@ -1,7 +1,7 @@
 /// `bxum.layers`: ready-made middleware and static files. tower-http's place.
 Package {
     name: "bxum.layers"
-    version: "0.8.0"
+    version: "0.8.1"
     src: "src"
     caps: [.Clock, .Fs, .Net, .Random, .Scheduler]
     test_caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler]

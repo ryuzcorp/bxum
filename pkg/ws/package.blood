@@ -1,7 +1,7 @@
 /// `bxum.ws`: WebSockets, for a server and a client.
 Package {
     name: "bxum.ws"
-    version: "0.8.0"
+    version: "0.8.1"
     src: "src"
     caps: [.Fs, .Net, .Random, .Scheduler]
     test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
