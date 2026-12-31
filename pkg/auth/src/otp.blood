@@ -31,14 +31,14 @@ priv fn grant_identifier(token: str) -> str {
 
 /// Issues a fresh 6-digit Email OTP for `email`. Only the SHA-256 hash of the
 /// code is stored; callers deliver the returned plaintext code out-of-band.
-pub fn issue_email_otp(config: Config, email: str, at_ms: u64) -> str needs { Adapter, std.sys.Random } fails { AuthError } {
+pub fn issue_email_otp(config: Config, email: str, at_ms: u64) -> str needs { Adapter, std.sys.Random } fails { Error } {
     let clean = std.text.lower(email.trim())
     if !clean.contains("@") {
-        fail AuthError.invalid_request("A valid email address is required.")
+        fail Error.invalid_request("A valid email address is required.")
     }
     let raw = match try std.sys.Random.bytes(8) {
         .Ok(b) => b,
-        .Err(_) => fail AuthError.internal("System random number generator is unavailable."),
+        .Err(_) => fail Error.internal("System random number generator is unavailable."),
     }
     let v: u64 = 0
     for i in 0..8 {
@@ -62,35 +62,35 @@ pub fn issue_email_otp(config: Config, email: str, at_ms: u64) -> str needs { Ad
 
 /// Verifies a 6-digit Email OTP using constant-time comparison, enforcing
 /// single-use, TTL expiry, and max attempt lockout.
-pub fn verify_email_otp(config: Config, email: str, code: str, at_ms: u64) needs { Adapter } fails { AuthError } {
+pub fn verify_email_otp(config: Config, email: str, code: str, at_ms: u64) needs { Adapter } fails { Error } {
     let clean_email = std.text.lower(email.trim())
     let key = otp_identifier(clean_email)
     let .Some(rec) = Adapter.find_verification(key.clone())? else {
-        fail AuthError.unauthorized("Invalid or expired Email OTP.")
+        fail Error.unauthorized("Invalid or expired Email OTP.")
     }
     if !rec.is_live(at_ms) {
         Adapter.delete_verification(key)?
-        fail AuthError.unauthorized("Invalid or expired Email OTP.")
+        fail Error.unauthorized("Invalid or expired Email OTP.")
     }
     if rec.attempts >= config.otp_max_attempts {
         Adapter.delete_verification(key)?
-        fail AuthError.rate_limited("Too many OTP attempts. Request a new code.")
+        fail Error.rate_limited("Too many OTP attempts. Request a new code.")
     }
     let ok = constant_time_eq(rec.value.clone(), sha256_hex(code.trim()))
     if !ok {
         let next = Verification { attempts: rec.attempts + 1, updatedAtMs: at_ms, ..rec }
         let _ = Adapter.upsert_verification(next)?
         if next.attempts >= config.otp_max_attempts {
-            fail AuthError.rate_limited("Too many OTP attempts. Request a new code.")
+            fail Error.rate_limited("Too many OTP attempts. Request a new code.")
         }
-        fail AuthError.unauthorized("Invalid or expired Email OTP.")
+        fail Error.unauthorized("Invalid or expired Email OTP.")
     }
     Adapter.delete_verification(key)?
 }
 
 /// Issues a short-lived single-use enrollment/recovery grant bound to `email`.
 /// Only the SHA-256 hash of the token is stored in `verifications`.
-pub fn issue_enroll_grant(config: Config, email: str, at_ms: u64) -> str needs { Adapter, std.sys.Random } fails { AuthError } {
+pub fn issue_enroll_grant(config: Config, email: str, at_ms: u64) -> str needs { Adapter, std.sys.Random } fails { Error } {
     let clean = std.text.lower(email.trim())
     let token = mint_token("eg_", 32)?
     let id = mint_id("ver_")?
@@ -109,13 +109,13 @@ pub fn issue_enroll_grant(config: Config, email: str, at_ms: u64) -> str needs {
 }
 
 /// Atomically consumes a single-use enrollment grant and verifies it matches `email`.
-pub fn consume_enroll_grant(token: str, email: str, at_ms: u64) needs { Adapter } fails { AuthError } {
+pub fn consume_enroll_grant(token: str, email: str, at_ms: u64) needs { Adapter } fails { Error } {
     let key = grant_identifier(token)
     let .Some(rec) = Adapter.find_verification(key.clone())? else {
-        fail AuthError.unauthorized("Enrollment grant is invalid or expired.")
+        fail Error.unauthorized("Enrollment grant is invalid or expired.")
     }
     Adapter.delete_verification(key)?
     if !rec.is_live(at_ms) || rec.value != std.text.lower(email.trim()) {
-        fail AuthError.unauthorized("Enrollment grant is invalid or expired.")
+        fail Error.unauthorized("Enrollment grant is invalid or expired.")
     }
 }

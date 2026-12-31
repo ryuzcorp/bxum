@@ -26,7 +26,7 @@ priv fn webauthn_identifier(challenge: str) -> str {
 }
 
 /// Issues a single-use WebAuthn ceremony challenge stored in `verifications`.
-pub fn issue_passkey_challenge(config: Config, email: str, kind: str, at_ms: u64) -> PasskeyChallenge needs { Adapter, std.sys.Random } fails { AuthError } {
+pub fn issue_passkey_challenge(config: Config, email: str, kind: str, at_ms: u64) -> PasskeyChallenge needs { Adapter, std.sys.Random } fails { Error } {
     let challenge = mint_token("", 32)?
     let payload = PasskeyChallenge {
         challenge: challenge.clone(),
@@ -51,17 +51,17 @@ pub fn issue_passkey_challenge(config: Config, email: str, kind: str, at_ms: u64
 }
 
 /// Consumes a single-use WebAuthn challenge and verifies expiry.
-pub fn consume_passkey_challenge(challenge: str, at_ms: u64) -> PasskeyChallenge needs { Adapter } fails { AuthError } {
+pub fn consume_passkey_challenge(challenge: str, at_ms: u64) -> PasskeyChallenge needs { Adapter } fails { Error } {
     let key = webauthn_identifier(challenge)
     let .Some(rec) = Adapter.find_verification(key.clone())? else {
-        fail AuthError.unauthorized("Passkey challenge is unknown, expired, or already used.")
+        fail Error.unauthorized("Passkey challenge is unknown, expired, or already used.")
     }
     Adapter.delete_verification(key)?
     if !rec.is_live(at_ms) {
-        fail AuthError.unauthorized("Passkey challenge has expired.")
+        fail Error.unauthorized("Passkey challenge has expired.")
     }
     let .Some(payload) = (try std.json.decode<PasskeyChallenge>(rec.value)).ok() else {
-        fail AuthError.internal("Stored passkey challenge is unreadable.")
+        fail Error.internal("Stored passkey challenge is unreadable.")
     }
     payload
 }
@@ -331,9 +331,9 @@ pub fn sign_count_ok(previous: u64, next: u64) -> bool {
 }
 
 /// Updates a stored passkey's sign counter with replay protection.
-pub fn advance_passkey_sign_count(passkey: Passkey, next_count: u64, at_ms: u64) needs { Adapter } fails { AuthError } {
+pub fn advance_passkey_sign_count(passkey: Passkey, next_count: u64, at_ms: u64) needs { Adapter } fails { Error } {
     if !sign_count_ok(passkey.signCount, next_count) {
-        fail AuthError.unauthorized("Passkey sign counter regressed; this authenticator may be cloned.")
+        fail Error.unauthorized("Passkey sign counter regressed; this authenticator may be cloned.")
     }
     Adapter.update_passkey_sign_count(passkey.credentialId.clone(), next_count, at_ms)?
 }

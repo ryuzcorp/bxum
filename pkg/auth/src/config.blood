@@ -46,12 +46,12 @@ pub fn Config.for_origin(origin: str, rp_id: str, cookie_secret: Vec<u8>) -> Con
 }
 
 /// Derives the `bxum.extra.CookieKey` for encrypting session cookies.
-pub fn Config.cookie_key(c: Config) -> bxum.extra.CookieKey fails { AuthError } {
+pub fn Config.cookie_key(c: Config) -> bxum.extra.CookieKey fails { Error } {
     if c.cookie_secret.len() < bxum.extra.COOKIE_KEY_MIN_LEN {
-        fail AuthError.internal("Cookie secret must be at least 64 bytes.")
+        fail Error.internal("Cookie secret must be at least 64 bytes.")
     }
     match try bxum.extra.CookieKey.from_bytes(c.cookie_secret.view_of()) {
         .Ok(key) => key,
-        .Err(_) => fail AuthError.internal("Session cookie key derivation failed."),
+        .Err(_) => fail Error.internal("Session cookie key derivation failed."),
     }
 }

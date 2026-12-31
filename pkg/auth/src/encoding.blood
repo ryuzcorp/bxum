@@ -126,16 +126,16 @@ pub fn b64u_decode(text: str) -> Option<Vec<u8>> {
 
 /// Mints a cryptographically random token with `prefix` and `byte_len` bytes of entropy.
 /// Fails closed if the OS RNG is unavailable.
-pub fn mint_token(prefix: str, byte_len: u64) -> str needs { std.sys.Random } fails { AuthError } {
+pub fn mint_token(prefix: str, byte_len: u64) -> str needs { std.sys.Random } fails { Error } {
     let raw = match try std.sys.Random.bytes(byte_len) {
         .Ok(raw) => raw,
-        .Err(_) => fail AuthError.internal("System random number generator is unavailable."),
+        .Err(_) => fail Error.internal("System random number generator is unavailable."),
     }
     "${prefix}${b64u_encode(raw)}"
 }
 
 /// Mints a short opaque ID with the given prefix (e.g. `"usr_"`, `"ses_"`).
-pub fn mint_id(prefix: str) -> str needs { std.sys.Random } fails { AuthError } {
+pub fn mint_id(prefix: str) -> str needs { std.sys.Random } fails { Error } {
     mint_token(prefix, 16)?
 }
 

@@ -31,7 +31,7 @@ pub struct CurrentAuth {
 impl bxum.FromRequest for CurrentAuth {
     fn from_request(mut req: bxum.Request) -> CurrentAuth fails { bxum.Rejection } {
         let .Some(ctx) = req.extensions.get<AuthContext>() else {
-            fail bxum.Rejection.with(AuthError.invalid_token("Sign in to continue.").into_response())
+            fail bxum.Rejection.with(Error.invalid_token("Sign in to continue.").into_response())
         }
         CurrentAuth { user: ctx.user, session: ctx.session, token: ctx.token }
     }
@@ -75,7 +75,7 @@ priv fn auth_layer(c: Config, mut req: bxum.Request, next: (mut bxum.Request) ->
 pub fn require_auth(mut r: bxum.Router, routes: (mut bxum.Router) -> ()) {
     r.map_request({ (mut req: bxum.Request) -> Result<(), bxum.Response> =>
         if req.extensions.get<AuthContext>() is .None {
-            return .Err(AuthError.invalid_token("Sign in to continue.").into_response())
+            return .Err(Error.invalid_token("Sign in to continue.").into_response())
         }
         .Ok(())
     }, routes)

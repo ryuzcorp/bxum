@@ -19,7 +19,7 @@ pub fn issue_session(
     user_agent: str,
     ttl_ms: u64,
     at_ms: u64,
-) -> IssuedSession needs { Adapter, std.sys.Random } fails { AuthError } {
+) -> IssuedSession needs { Adapter, std.sys.Random } fails { Error } {
     let token = mint_token(config.token_prefix.clone(), 32)?
     let id = mint_id("ses_")?
     let rec = Session {
@@ -40,30 +40,30 @@ pub fn issue_session(
 
 /// Verifies a plaintext bearer/cookie token against [[Adapter]] at `at_ms`.
 /// Fails with `invalid_token` (HTTP 401) if unknown, revoked, or expired.
-pub fn verify_session_token(token: str, at_ms: u64) -> (User, Session) needs { Adapter } fails { AuthError } {
+pub fn verify_session_token(token: str, at_ms: u64) -> (User, Session) needs { Adapter } fails { Error } {
     if token.trim().is_empty() {
-        fail AuthError.invalid_token("Missing session token.")
+        fail Error.invalid_token("Missing session token.")
     }
     let .Some(session) = Adapter.find_session_by_token_hash(sha256_hex(token.trim()))? else {
-        fail AuthError.invalid_token("Session is invalid or expired.")
+        fail Error.invalid_token("Session is invalid or expired.")
     }
     if !session.is_active(at_ms) {
-        fail AuthError.invalid_token("Session is invalid or expired.")
+        fail Error.invalid_token("Session is invalid or expired.")
     }
     let .Some(user) = Adapter.find_user_by_id(session.userId.clone())? else {
-        fail AuthError.invalid_token("Session user no longer exists.")
+        fail Error.invalid_token("Session user no longer exists.")
     }
     (user, session)
 }
 
 /// Revokes a single session by its plaintext token.
-pub fn revoke_session_token(token: str, at_ms: u64) needs { Adapter } fails { AuthError } {
+pub fn revoke_session_token(token: str, at_ms: u64) needs { Adapter } fails { Error } {
     if token.trim().is_empty() { return }
     Adapter.revoke_session_by_token_hash(sha256_hex(token.trim()), at_ms)?
 }
 
 /// Revokes every active session belonging to `user_id`.
-pub fn revoke_all_user_sessions(user_id: str, at_ms: u64) -> u64 needs { Adapter } fails { AuthError } {
+pub fn revoke_all_user_sessions(user_id: str, at_ms: u64) -> u64 needs { Adapter } fails { Error } {
     Adapter.revoke_user_sessions(user_id, at_ms)?
 }
 
@@ -88,7 +88,7 @@ pub fn extract_bearer_token(headers: bxum.HeaderMap, required_prefix: str) -> Op
 
 /// Builds a `bxum.extra.PrivateCookieJar` setting the encrypted `HttpOnly; SameSite=Lax`
 /// session cookie for browser clients.
-pub fn session_cookie_jar(config: Config, token: str) -> bxum.extra.PrivateCookieJar needs { std.sys.Random } fails { AuthError } {
+pub fn session_cookie_jar(config: Config, token: str) -> bxum.extra.PrivateCookieJar needs { std.sys.Random } fails { Error } {
     let key = config.cookie_key()?
     let jar = bxum.extra.PrivateCookieJar.from_headers(bxum.HeaderMap.new(), key)
     let cookie = bxum.extra.Cookie.new(config.cookie_name.clone(), token)
@@ -98,13 +98,13 @@ pub fn session_cookie_jar(config: Config, token: str) -> bxum.extra.PrivateCooki
         .with_same_site(.Lax)
     match try jar.add(cookie) {
         .Ok(_) => {},
-        .Err(_) => fail AuthError.internal("Failed to encrypt session cookie."),
+        .Err(_) => fail Error.internal("Failed to encrypt session cookie."),
     }
     jar
 }
 
 /// Builds a `bxum.extra.PrivateCookieJar` that removes the session cookie.
-pub fn cleared_session_cookie_jar(config: Config, headers: bxum.HeaderMap) -> bxum.extra.PrivateCookieJar fails { AuthError } {
+pub fn cleared_session_cookie_jar(config: Config, headers: bxum.HeaderMap) -> bxum.extra.PrivateCookieJar fails { Error } {
     let key = config.cookie_key()?
     let jar = bxum.extra.PrivateCookieJar.from_headers(headers, key)
     let cookie = bxum.extra.Cookie.new(config.cookie_name.clone(), "")

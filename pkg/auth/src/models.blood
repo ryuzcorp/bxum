@@ -42,28 +42,28 @@ pub fn ErrorCode.http_status(code: ErrorCode) -> bxum.StatusCode {
 
 /// Error raised by `bxum.auth` operations.
 @derive(std.Json, Eq, Show)
-pub struct AuthError {
+pub struct Error {
     pub code: str,
     pub message: str,
     pub status: u16,
 }
 
-pub fn AuthError.new(code: ErrorCode, message: str) -> AuthError {
-    AuthError {
+pub fn Error.new(code: ErrorCode, message: str) -> Error {
+    Error {
         code: code.as_str(),
         message: message.clone(),
         status: code.http_status().as_u16(),
     }
 }
 
-pub fn AuthError.invalid_request(message: str) -> AuthError { AuthError.new(.InvalidRequest, message) }
-pub fn AuthError.invalid_token(message: str) -> AuthError { AuthError.new(.InvalidToken, message) }
-pub fn AuthError.unauthorized(message: str) -> AuthError { AuthError.new(.Unauthorized, message) }
-pub fn AuthError.forbidden(message: str) -> AuthError { AuthError.new(.Forbidden, message) }
-pub fn AuthError.not_found(message: str) -> AuthError { AuthError.new(.NotFound, message) }
-pub fn AuthError.conflict(message: str) -> AuthError { AuthError.new(.Conflict, message) }
-pub fn AuthError.rate_limited(message: str) -> AuthError { AuthError.new(.RateLimited, message) }
-pub fn AuthError.internal(message: str) -> AuthError { AuthError.new(.InternalError, message) }
+pub fn Error.invalid_request(message: str) -> Error { Error.new(.InvalidRequest, message) }
+pub fn Error.invalid_token(message: str) -> Error { Error.new(.InvalidToken, message) }
+pub fn Error.unauthorized(message: str) -> Error { Error.new(.Unauthorized, message) }
+pub fn Error.forbidden(message: str) -> Error { Error.new(.Forbidden, message) }
+pub fn Error.not_found(message: str) -> Error { Error.new(.NotFound, message) }
+pub fn Error.conflict(message: str) -> Error { Error.new(.Conflict, message) }
+pub fn Error.rate_limited(message: str) -> Error { Error.new(.RateLimited, message) }
+pub fn Error.internal(message: str) -> Error { Error.new(.InternalError, message) }
 
 /// Wire error body returned by `bxum.auth` HTTP middleware (`{ "error": "...", "message": "..." }`).
 @derive(std.Json, Eq, Show)
@@ -72,8 +72,8 @@ pub struct ErrorBody {
     pub message: str,
 }
 
-/// Converts an `AuthError` into a JSON HTTP response.
-pub fn AuthError.into_response(err: AuthError) -> bxum.Response {
+/// Converts an `Error` into a JSON HTTP response.
+pub fn Error.into_response(err: Error) -> bxum.Response {
     let status = bxum.StatusCode.from_u16(err.status)
     let body = std.json.encode(ErrorBody { error: err.code.clone(), message: err.message.clone() })
     let res = bxum.Response.new(status).with_header("content-type", "application/json")
