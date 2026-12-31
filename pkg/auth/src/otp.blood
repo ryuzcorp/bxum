@@ -1,0 +1,121 @@
+/// Email OTP and single-use verification grants stored in the `verifications`
+/// table (Better Auth style).
+///
+/// By default (Pocket ID model), Email OTP proves email ownership for passkey
+/// enrollment or account recovery and never mints a session directly unless
+/// `Config.allow_email_otp_signin` is explicitly enabled.
+namespace bxum.auth
+
+/// Formats a random `u64` into a zero-padded 6-digit OTP code (`000000`..`999999`).
+pub fn format_otp_6(random_val: u64) -> str {
+    let code = random_val % 1_000_000
+    let text = "$code"
+    let pad = 6 - text.len()
+    let out = ""
+    let i: u64 = 0
+    while i < pad {
+        out.push("0")
+        i += 1
+    }
+    out.push(text)
+    out
+}
+
+priv fn otp_identifier(email: str) -> str {
+    "otp:${std.text.lower(email.trim())}"
+}
+
+priv fn grant_identifier(token: str) -> str {
+    "grant:${sha256_hex(token.trim())}"
+}
+
+/// Issues a fresh 6-digit Email OTP for `email`. Only the SHA-256 hash of the
+/// code is stored; callers deliver the returned plaintext code out-of-band.
+pub fn issue_email_otp(config: Config, email: str, at_ms: u64) -> str needs { Adapter, std.sys.Random } fails { AuthError } {
+    let clean = std.text.lower(email.trim())
+    if !clean.contains("@") {
+        fail AuthError.invalid_request("A valid email address is required.")
+    }
+    let raw = match try std.sys.Random.bytes(8) {
+        .Ok(b) => b,
+        .Err(_) => fail AuthError.internal("System random number generator is unavailable."),
+    }
+    let v: u64 = 0
+    for i in 0..8 {
+        v = (v << 8) | raw[i].to_u64()
+    }
+    let code = format_otp_6(v)
+    let id = mint_id("ver_")?
+    let rec = Verification {
+        id,
+        identifier: otp_identifier(clean),
+        value: sha256_hex(code.clone()),
+        expiresAtMs: at_ms + config.otp_ttl_ms,
+        attempts: 0,
+        used: false,
+        createdAtMs: at_ms,
+        updatedAtMs: at_ms,
+    }
+    let _ = Adapter.upsert_verification(rec)?
+    code
+}
+
+/// Verifies a 6-digit Email OTP using constant-time comparison, enforcing
+/// single-use, TTL expiry, and max attempt lockout.
+pub fn verify_email_otp(config: Config, email: str, code: str, at_ms: u64) needs { Adapter } fails { AuthError } {
+    let clean_email = std.text.lower(email.trim())
+    let key = otp_identifier(clean_email)
+    let .Some(rec) = Adapter.find_verification(key.clone())? else {
+        fail AuthError.unauthorized("Invalid or expired Email OTP.")
+    }
+    if !rec.is_live(at_ms) {
+        Adapter.delete_verification(key)?
+        fail AuthError.unauthorized("Invalid or expired Email OTP.")
+    }
+    if rec.attempts >= config.otp_max_attempts {
+        Adapter.delete_verification(key)?
+        fail AuthError.rate_limited("Too many OTP attempts. Request a new code.")
+    }
+    let ok = constant_time_eq(rec.value.clone(), sha256_hex(code.trim()))
+    if !ok {
+        let next = Verification { attempts: rec.attempts + 1, updatedAtMs: at_ms, ..rec }
+        let _ = Adapter.upsert_verification(next)?
+        if next.attempts >= config.otp_max_attempts {
+            fail AuthError.rate_limited("Too many OTP attempts. Request a new code.")
+        }
+        fail AuthError.unauthorized("Invalid or expired Email OTP.")
+    }
+    Adapter.delete_verification(key)?
+}
+
+/// Issues a short-lived single-use enrollment/recovery grant bound to `email`.
+/// Only the SHA-256 hash of the token is stored in `verifications`.
+pub fn issue_enroll_grant(config: Config, email: str, at_ms: u64) -> str needs { Adapter, std.sys.Random } fails { AuthError } {
+    let clean = std.text.lower(email.trim())
+    let token = mint_token("eg_", 32)?
+    let id = mint_id("ver_")?
+    let rec = Verification {
+        id,
+        identifier: grant_identifier(token.clone()),
+        value: clean,
+        expiresAtMs: at_ms + config.grant_ttl_ms,
+        attempts: 0,
+        used: false,
+        createdAtMs: at_ms,
+        updatedAtMs: at_ms,
+    }
+    let _ = Adapter.upsert_verification(rec)?
+    token
+}
+
+/// Atomically consumes a single-use enrollment grant and verifies it matches `email`.
+pub fn consume_enroll_grant(token: str, email: str, at_ms: u64) needs { Adapter } fails { AuthError } {
+    let key = grant_identifier(token)
+    let .Some(rec) = Adapter.find_verification(key.clone())? else {
+        fail AuthError.unauthorized("Enrollment grant is invalid or expired.")
+    }
+    Adapter.delete_verification(key)?
+    if !rec.is_live(at_ms) || rec.value != std.text.lower(email.trim()) {
+        fail AuthError.unauthorized("Enrollment grant is invalid or expired.")
+    }
+}

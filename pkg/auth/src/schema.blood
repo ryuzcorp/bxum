@@ -1,0 +1,90 @@
+/// Reference SQL schema for `bxum.auth` (SQLite / portable SQL).
+/// Mirrors Better Auth's core tables (`users`, `sessions`, `accounts`,
+/// `verifications`) plus `passkeys`, with no password column anywhere.
+namespace bxum.auth
+
+pub const SCHEMA_SQL: str = "
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    email_verified INTEGER NOT NULL DEFAULT 0,
+    image TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'user',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at INTEGER NOT NULL,
+    ip_address TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT '',
+    mfa_verified INTEGER NOT NULL DEFAULT 0,
+    revoked_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bxum_auth_sessions_user ON sessions(user_id);
+
+CREATE TABLE IF NOT EXISTS accounts (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    account_id TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    access_token TEXT NOT NULL DEFAULT '',
+    refresh_token TEXT NOT NULL DEFAULT '',
+    id_token TEXT NOT NULL DEFAULT '',
+    access_token_expires_at INTEGER,
+    refresh_token_expires_at INTEGER,
+    scope TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(provider_id, account_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_bxum_auth_accounts_user ON accounts(user_id);
+
+CREATE TABLE IF NOT EXISTS verifications (
+    id TEXT PRIMARY KEY,
+    identifier TEXT NOT NULL UNIQUE,
+    value TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    used INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS passkeys (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL DEFAULT 'Passkey',
+    credential_id TEXT NOT NULL UNIQUE,
+    public_key_x_hex TEXT NOT NULL,
+    public_key_y_hex TEXT NOT NULL,
+    sign_count INTEGER NOT NULL DEFAULT 0,
+    device_type TEXT NOT NULL DEFAULT 'multiDevice',
+    backed_up INTEGER NOT NULL DEFAULT 0,
+    transports_json TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_bxum_auth_passkeys_user ON passkeys(user_id);
+"
+
+/// Splits [[SCHEMA_SQL]] into runnable SQL statements in creation order.
+pub fn schema_statements() -> Vec<str> {
+    let out: Vec<str> = []
+    for chunk in SCHEMA_SQL.split(";") {
+        let stmt = chunk.trim()
+        if !stmt.is_empty() {
+            out.push(stmt)
+        }
+    }
+    out
+}

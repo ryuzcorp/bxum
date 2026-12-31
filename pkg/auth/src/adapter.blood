@@ -1,0 +1,269 @@
+/// Database adapter service modeled on Better Auth's adapter pattern.
+/// Apps back `bxum.auth` with SQLite, Postgres, D1, or [[MemoryAdapter]] by
+/// providing a `layer` for [[Adapter]].
+namespace bxum.auth
+
+/// Storage contract for `users`, `sessions`, `accounts`, `verifications`, and `passkeys`.
+/// Marked `shareable` so it works natively across `bxum.server` worker shards.
+pub shareable service Adapter default NoAdapter {
+    // Users
+    fn find_user_by_id(id: str) -> Option<User> fails { AuthError }
+    fn find_user_by_email(email: str) -> Option<User> fails { AuthError }
+    fn create_user(user: User) -> User fails { AuthError }
+    fn update_user(user: User) -> User fails { AuthError }
+
+    // Sessions (plaintext tokens are never passed to the adapter)
+    fn find_session_by_token_hash(token_hash: str) -> Option<Session> fails { AuthError }
+    fn create_session(session: Session) -> Session fails { AuthError }
+    fn revoke_session_by_token_hash(token_hash: str, revoked_at_ms: u64) fails { AuthError }
+    fn revoke_user_sessions(user_id: str, revoked_at_ms: u64) -> u64 fails { AuthError }
+    fn delete_expired_sessions(now_ms: u64) -> u64 fails { AuthError }
+
+    // Accounts (linked OAuth / OIDC identities — no passwords)
+    fn find_account(provider_id: str, account_id: str) -> Option<Account> fails { AuthError }
+    fn list_user_accounts(user_id: str) -> Vec<Account> fails { AuthError }
+    fn upsert_account(account: Account) -> Account fails { AuthError }
+    fn delete_account(provider_id: str, account_id: str) fails { AuthError }
+
+    // Verifications (Email OTP, enrollment/recovery grants, WebAuthn challenges, OAuth state/codes)
+    fn find_verification(identifier: str) -> Option<Verification> fails { AuthError }
+    fn upsert_verification(verification: Verification) -> Verification fails { AuthError }
+    fn delete_verification(identifier: str) fails { AuthError }
+    fn delete_expired_verifications(now_ms: u64) -> u64 fails { AuthError }
+
+    // Passkeys (WebAuthn ES256 credentials)
+    fn find_passkey_by_credential_id(credential_id: str) -> Option<Passkey> fails { AuthError }
+    fn list_user_passkeys(user_id: str) -> Vec<Passkey> fails { AuthError }
+    fn create_passkey(passkey: Passkey) -> Passkey fails { AuthError }
+    fn update_passkey_sign_count(credential_id: str, sign_count: u64, last_used_at_ms: u64) fails { AuthError }
+    fn delete_passkey(user_id: str, credential_id: str) fails { AuthError }
+}
+
+priv fn missing_adapter() -> AuthError {
+    AuthError.internal("No bxum.auth.Adapter layer is provided.")
+}
+
+/// Default fail-closed layer when no [[Adapter]] is provided.
+pub layer NoAdapter: Adapter {
+    fn find_user_by_id(id: str) -> Option<User> fails { AuthError } { let _ = id; fail missing_adapter() }
+    fn find_user_by_email(email: str) -> Option<User> fails { AuthError } { let _ = email; fail missing_adapter() }
+    fn create_user(user: User) -> User fails { AuthError } { let _ = user; fail missing_adapter() }
+    fn update_user(user: User) -> User fails { AuthError } { let _ = user; fail missing_adapter() }
+    fn find_session_by_token_hash(token_hash: str) -> Option<Session> fails { AuthError } { let _ = token_hash; fail missing_adapter() }
+    fn create_session(session: Session) -> Session fails { AuthError } { let _ = session; fail missing_adapter() }
+    fn revoke_session_by_token_hash(token_hash: str, revoked_at_ms: u64) fails { AuthError } { let _ = token_hash; let _ = revoked_at_ms; fail missing_adapter() }
+    fn revoke_user_sessions(user_id: str, revoked_at_ms: u64) -> u64 fails { AuthError } { let _ = user_id; let _ = revoked_at_ms; fail missing_adapter() }
+    fn delete_expired_sessions(now_ms: u64) -> u64 fails { AuthError } { let _ = now_ms; fail missing_adapter() }
+    fn find_account(provider_id: str, account_id: str) -> Option<Account> fails { AuthError } { let _ = provider_id; let _ = account_id; fail missing_adapter() }
+    fn list_user_accounts(user_id: str) -> Vec<Account> fails { AuthError } { let _ = user_id; fail missing_adapter() }
+    fn upsert_account(account: Account) -> Account fails { AuthError } { let _ = account; fail missing_adapter() }
+    fn delete_account(provider_id: str, account_id: str) fails { AuthError } { let _ = provider_id; let _ = account_id; fail missing_adapter() }
+    fn find_verification(identifier: str) -> Option<Verification> fails { AuthError } { let _ = identifier; fail missing_adapter() }
+    fn upsert_verification(verification: Verification) -> Verification fails { AuthError } { let _ = verification; fail missing_adapter() }
+    fn delete_verification(identifier: str) fails { AuthError } { let _ = identifier; fail missing_adapter() }
+    fn delete_expired_verifications(now_ms: u64) -> u64 fails { AuthError } { let _ = now_ms; fail missing_adapter() }
+    fn find_passkey_by_credential_id(credential_id: str) -> Option<Passkey> fails { AuthError } { let _ = credential_id; fail missing_adapter() }
+    fn list_user_passkeys(user_id: str) -> Vec<Passkey> fails { AuthError } { let _ = user_id; fail missing_adapter() }
+    fn create_passkey(passkey: Passkey) -> Passkey fails { AuthError } { let _ = passkey; fail missing_adapter() }
+    fn update_passkey_sign_count(credential_id: str, sign_count: u64, last_used_at_ms: u64) fails { AuthError } { let _ = credential_id; let _ = sign_count; let _ = last_used_at_ms; fail missing_adapter() }
+    fn delete_passkey(user_id: str, credential_id: str) fails { AuthError } { let _ = user_id; let _ = credential_id; fail missing_adapter() }
+}
+
+/// In-memory backing store for tests, local prototyping, and single-process dev.
+pub struct MemoryStore {
+    pub users: Map<str, User> = Map.new<str, User>(),
+    pub users_by_email: Map<str, str> = Map.new<str, str>(),
+    pub sessions: Map<str, Session> = Map.new<str, Session>(),
+    pub accounts: Map<str, Account> = Map.new<str, Account>(),
+    pub verifications: Map<str, Verification> = Map.new<str, Verification>(),
+    pub passkeys: Map<str, Passkey> = Map.new<str, Passkey>(),
+}
+
+pub fn MemoryStore.new() -> MemoryStore { MemoryStore {} }
+
+priv fn account_key(provider_id: str, account_id: str) -> str {
+    "${provider_id}:${account_id}"
+}
+
+/// `Adapter` layer backed by a shared `Mutex<MemoryStore>`.
+pub layer MemoryAdapter(move store: std.sync.Mutex<MemoryStore>): Adapter {
+    fn find_user_by_id(id: str) -> Option<User> fails { AuthError } {
+        store.with { mut s => s.users.lookup(id.clone()) }
+    }
+    fn find_user_by_email(email: str) -> Option<User> fails { AuthError } {
+        let key = std.text.lower(email.trim())
+        store.with { mut s =>
+            let .Some(id) = s.users_by_email.lookup(key.clone()) else { return Option.None }
+            s.users.lookup(id)
+        }
+    }
+    fn create_user(user: User) -> User fails { AuthError } {
+        let key = std.text.lower(user.email.trim())
+        let created = store.with { mut s =>
+            if s.users_by_email.contains(key.clone()) {
+                return Option.None
+            }
+            s.users_by_email.insert(key.clone(), user.id.clone())
+            s.users.insert(user.id.clone(), user.clone())
+            Option.Some(user.clone())
+        }
+        match created {
+            .Some(u) => u,
+            .None => fail AuthError.conflict("A user with this email already exists."),
+        }
+    }
+    fn update_user(user: User) -> User fails { AuthError } {
+        let key = std.text.lower(user.email.trim())
+        store.with { mut s =>
+            if s.users.lookup(user.id.clone()) is .Some(prev) {
+                let prev_key = std.text.lower(prev.email.trim())
+                if prev_key != key {
+                    s.users_by_email.remove(prev_key)
+                }
+            }
+            s.users_by_email.insert(key, user.id.clone())
+            s.users.insert(user.id.clone(), user.clone())
+        }
+        user.clone()
+    }
+
+    fn find_session_by_token_hash(token_hash: str) -> Option<Session> fails { AuthError } {
+        store.with { mut s => s.sessions.lookup(token_hash.clone()) }
+    }
+    fn create_session(session: Session) -> Session fails { AuthError } {
+        store.with { mut s => s.sessions.insert(session.tokenHash.clone(), session.clone()) }
+        session.clone()
+    }
+    fn revoke_session_by_token_hash(token_hash: str, revoked_at_ms: u64) fails { AuthError } {
+        store.with { mut s =>
+            if s.sessions.lookup(token_hash.clone()) is .Some(prev) {
+                s.sessions.insert(token_hash.clone(), Session { revokedAtMs: .Some(revoked_at_ms), updatedAtMs: revoked_at_ms, ..prev })
+            }
+        }
+    }
+    fn revoke_user_sessions(user_id: str, revoked_at_ms: u64) -> u64 fails { AuthError } {
+        store.with { mut s =>
+            let keys: Vec<str> = []
+            for k in s.sessions.keys_view() { keys.push(k.clone()) }
+            let n: u64 = 0
+            for k in keys {
+                if s.sessions.lookup(k.clone()) is .Some(prev) {
+                    if prev.userId == user_id && prev.revokedAtMs is .None {
+                        s.sessions.insert(k.clone(), Session { revokedAtMs: .Some(revoked_at_ms), updatedAtMs: revoked_at_ms, ..prev })
+                        n += 1
+                    }
+                }
+            }
+            n
+        }
+    }
+    fn delete_expired_sessions(now_ms: u64) -> u64 fails { AuthError } {
+        store.with { mut s =>
+            let keys: Vec<str> = []
+            for k in s.sessions.keys_view() { keys.push(k.clone()) }
+            let n: u64 = 0
+            for k in keys {
+                if s.sessions.lookup(k.clone()) is .Some(prev) {
+                    if now_ms > prev.expiresAtMs || prev.revokedAtMs is .Some {
+                        s.sessions.remove(k)
+                        n += 1
+                    }
+                }
+            }
+            n
+        }
+    }
+
+    fn find_account(provider_id: str, account_id: str) -> Option<Account> fails { AuthError } {
+        store.with { mut s => s.accounts.lookup(account_key(provider_id, account_id)) }
+    }
+    fn list_user_accounts(user_id: str) -> Vec<Account> fails { AuthError } {
+        store.with { mut s =>
+            let list: Vec<Account> = []
+            for k in s.accounts.keys_view() {
+                if s.accounts.lookup(k.clone()) is .Some(acc) {
+                    if acc.userId == user_id { list.push(acc) }
+                }
+            }
+            list
+        }
+    }
+    fn upsert_account(account: Account) -> Account fails { AuthError } {
+        store.with { mut s => s.accounts.insert(account_key(account.providerId.clone(), account.accountId.clone()), account.clone()) }
+        account.clone()
+    }
+    fn delete_account(provider_id: str, account_id: str) fails { AuthError } {
+        let _ = store.with { mut s => s.accounts.remove(account_key(provider_id, account_id)) }
+    }
+
+    fn find_verification(identifier: str) -> Option<Verification> fails { AuthError } {
+        store.with { mut s => s.verifications.lookup(identifier.clone()) }
+    }
+    fn upsert_verification(verification: Verification) -> Verification fails { AuthError } {
+        store.with { mut s => s.verifications.insert(verification.identifier.clone(), verification.clone()) }
+        verification.clone()
+    }
+    fn delete_verification(identifier: str) fails { AuthError } {
+        let _ = store.with { mut s => s.verifications.remove(identifier) }
+    }
+    fn delete_expired_verifications(now_ms: u64) -> u64 fails { AuthError } {
+        store.with { mut s =>
+            let keys: Vec<str> = []
+            for k in s.verifications.keys_view() { keys.push(k.clone()) }
+            let n: u64 = 0
+            for k in keys {
+                if s.verifications.lookup(k.clone()) is .Some(prev) {
+                    if prev.used || now_ms > prev.expiresAtMs {
+                        s.verifications.remove(k)
+                        n += 1
+                    }
+                }
+            }
+            n
+        }
+    }
+
+    fn find_passkey_by_credential_id(credential_id: str) -> Option<Passkey> fails { AuthError } {
+        store.with { mut s => s.passkeys.lookup(credential_id.clone()) }
+    }
+    fn list_user_passkeys(user_id: str) -> Vec<Passkey> fails { AuthError } {
+        store.with { mut s =>
+            let list: Vec<Passkey> = []
+            for k in s.passkeys.keys_view() {
+                if s.passkeys.lookup(k.clone()) is .Some(pk) {
+                    if pk.userId == user_id { list.push(pk) }
+                }
+            }
+            list
+        }
+    }
+    fn create_passkey(passkey: Passkey) -> Passkey fails { AuthError } {
+        let created = store.with { mut s =>
+            if s.passkeys.contains(passkey.credentialId.clone()) {
+                return Option.None
+            }
+            s.passkeys.insert(passkey.credentialId.clone(), passkey.clone())
+            Option.Some(passkey.clone())
+        }
+        match created {
+            .Some(pk) => pk,
+            .None => fail AuthError.conflict("Passkey credential is already registered."),
+        }
+    }
+    fn update_passkey_sign_count(credential_id: str, sign_count: u64, last_used_at_ms: u64) fails { AuthError } {
+        store.with { mut s =>
+            if s.passkeys.lookup(credential_id.clone()) is .Some(prev) {
+                s.passkeys.insert(credential_id.clone(), Passkey { signCount: sign_count, lastUsedAtMs: .Some(last_used_at_ms), ..prev })
+            }
+        }
+    }
+    fn delete_passkey(user_id: str, credential_id: str) fails { AuthError } {
+        let _ = store.with { mut s =>
+            if s.passkeys.lookup(credential_id.clone()) is .Some(prev) {
+                if prev.userId == user_id {
+                    let _ = s.passkeys.remove(credential_id)
+                }
+            }
+        }
+    }
+}

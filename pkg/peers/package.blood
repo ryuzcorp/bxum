@@ -1,7 +1,7 @@
 /// `bxum.peers`: the peer address of a connection, which takes C.
 Package {
     name: "bxum.peers"
-    version: "0.7.0"
+    version: "0.8.0"
     src: "src"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
     test_caps: []

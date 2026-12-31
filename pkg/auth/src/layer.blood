@@ -1,0 +1,82 @@
+/// `bxum` middleware and extractor for `bxum.auth`.
+///
+/// Mirrors `bxum.inertia.layer`:
+///     bxum.auth.layer(mut r, config) { mut r =>
+///         bxum.auth.require_auth(mut r) { mut r =>
+///             r.get("/me", { (auth: bxum.auth.CurrentAuth) -> bxum.Json<bxum.auth.User> =>
+///                 bxum.Json { value: auth.user }
+///             })
+///         }
+///     }
+namespace bxum.auth
+
+/// Authenticated request state attached by [[layer]] and extracted via [[CurrentAuth]].
+@derive(bind.Pack)
+pub struct AuthContext {
+    pub user: User,
+    pub session: Session,
+    pub token: str,
+}
+
+impl bxum.ExtensionKey for AuthContext { fn extension_key() -> str { "bxum.auth.AuthContext" } }
+
+/// Extractor returning the authenticated [[User]], [[Session]], and raw token.
+/// Rejects with HTTP 401 when [[layer]] did not resolve a valid session.
+pub struct CurrentAuth {
+    pub user: User,
+    pub session: Session,
+    pub token: str,
+}
+
+impl bxum.FromRequest for CurrentAuth {
+    fn from_request(mut req: bxum.Request) -> CurrentAuth fails { bxum.Rejection } {
+        let .Some(ctx) = req.extensions.get<AuthContext>() else {
+            fail bxum.Rejection.with(AuthError.invalid_token("Sign in to continue.").into_response())
+        }
+        CurrentAuth { user: ctx.user, session: ctx.session, token: ctx.token }
+    }
+}
+
+/// Optional extractor: `.Some(auth)` when signed in, `.None` otherwise.
+pub fn current_auth(req: bxum.Request) -> Option<AuthContext> {
+    req.extensions.get<AuthContext>()
+}
+
+/// Resolves the request's session token from `Authorization: Bearer <token>`
+/// (checked first) or the encrypted `PrivateCookieJar` session cookie.
+pub fn request_token(config: Config, headers: bxum.HeaderMap) -> Option<str> {
+    if extract_bearer_token(headers.clone(), config.token_prefix.clone()) is .Some(t) {
+        return .Some(t)
+    }
+    let key = (try config.cookie_key()).ok()?
+    let jar = bxum.extra.PrivateCookieJar.from_headers(headers, key)
+    let cookie = jar.get(config.cookie_name.clone())?
+    .Some(cookie.value.clone())
+}
+
+/// Attaches [[AuthContext]] to `req.extensions` whenever the request presents
+/// a valid Bearer token or encrypted session cookie. Does not reject anonymous requests.
+pub fn layer(mut r: bxum.Router, config: Config, routes: (mut bxum.Router) -> ()) needs { Adapter, std.sys.Clock } {
+    r.layer_with(config, auth_layer, routes)
+}
+
+priv fn auth_layer(c: Config, mut req: bxum.Request, next: (mut bxum.Request) -> bxum.Response) -> bxum.Response needs { Adapter, std.sys.Clock } {
+    if request_token(c, req.headers) is .Some(token) {
+        if (try { verify_session_token(token.clone(), now_ms())? }) is .Ok(pair) {
+            let (user, session) = pair
+            req.extensions.insert(AuthContext { user, session, token })
+        }
+    }
+    next(mut req)
+}
+
+/// Guards `routes` so every request must carry a valid session resolved by [[layer]].
+/// Returns HTTP 401 with `{"error":"invalid_token","message":"Sign in to continue."}`.
+pub fn require_auth(mut r: bxum.Router, routes: (mut bxum.Router) -> ()) {
+    r.map_request({ (mut req: bxum.Request) -> Result<(), bxum.Response> =>
+        if req.extensions.get<AuthContext>() is .None {
+            return .Err(AuthError.invalid_token("Sign in to continue.").into_response())
+        }
+        .Ok(())
+    }, routes)
+}

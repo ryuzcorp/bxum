@@ -1,0 +1,230 @@
+namespace bxum.auth
+
+test "base64url, hex, and PKCE round-trip accurately" {
+    let raw: [u8] = [0u8, 1u8, 255u8, 254u8, 128u8, 63u8, 95u8]
+    let encoded = b64u_encode(raw)
+    assert !encoded.contains("+") && !encoded.contains("/") && !encoded.contains("=")
+    let .Some(decoded) = b64u_decode(encoded) else { assert false; return }
+    assert decoded.len() == raw.len()
+    for i in 0..raw.len() { assert decoded[i] == raw[i] }
+
+    let hex = hex_encode(raw)
+    let .Some(hdec) = hex_decode(hex) else { assert false; return }
+    assert hdec.len() == raw.len()
+    for i in 0..raw.len() { assert hdec[i] == raw[i] }
+
+    assert constant_time_eq(sha256_hex("hello"), sha256_hex("hello"))
+    assert !constant_time_eq(sha256_hex("hello"), sha256_hex("world"))
+
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    let challenge = pkce_challenge(verifier)
+    assert challenge == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    assert pkce_verify(verifier, challenge)
+    assert !pkce_verify("wrong-verifier", challenge)
+}
+
+test "schema statements create all five passwordless tables with no password column" {
+    let stmts = schema_statements()
+    assert stmts.len() >= 8
+    let all = SCHEMA_SQL
+    assert all.contains("CREATE TABLE IF NOT EXISTS users")
+    assert all.contains("CREATE TABLE IF NOT EXISTS sessions")
+    assert all.contains("CREATE TABLE IF NOT EXISTS accounts")
+    assert all.contains("CREATE TABLE IF NOT EXISTS verifications")
+    assert all.contains("CREATE TABLE IF NOT EXISTS passkeys")
+    assert !std.text.lower(all).contains("password")
+}
+
+test "sessions hash tokens at rest, verify expiry, and revoke cleanly" {
+    let mem = std.sync.Mutex.new(MemoryStore.new())
+    let secret = Vec.filled<u8>(64, 7u8)
+    let cfg = Config.for_origin("https://app.example.com", "app.example.com", secret)
+    let now = 1_000_000u64
+
+    provide { std.sys.Host, MemoryAdapter(move mem) } {
+        let user = (try Adapter.create_user(User {
+            id: "usr_1",
+            name: "Ada",
+            email: "ada@example.com",
+            emailVerified: true,
+            role: "owner",
+            createdAtMs: now,
+            updatedAtMs: now,
+        })).ok() ?? User { id: "", name: "", email: "" }
+        assert user.id == "usr_1"
+
+        let issued = (try issue_session(cfg, user.clone(), true, "127.0.0.1", "test", 60_000, now)).ok() ?? IssuedSession {
+            token: "",
+            session: Session { id: "", userId: "", tokenHash: "", expiresAtMs: 0 },
+            user: user.clone(),
+        }
+        assert issued.token.starts_with(DEFAULT_TOKEN_PREFIX)
+        // Plaintext token must never be stored.
+        assert issued.session.tokenHash != issued.token
+        assert issued.session.tokenHash == sha256_hex(issued.token.clone())
+
+        // Valid before expiry.
+        assert (try verify_session_token(issued.token.clone(), now + 1000)).is_ok()
+        // Expired after TTL.
+        assert (try verify_session_token(issued.token.clone(), now + 60_001)).is_err()
+
+        // Revoked session is rejected.
+        let _ = try revoke_session_token(issued.token.clone(), now + 2000)
+        assert (try verify_session_token(issued.token.clone(), now + 3000)).is_err()
+    }
+}
+
+test "email OTP enforces single use, expiry, and attempt lockout" {
+    let mem = std.sync.Mutex.new(MemoryStore.new())
+    let cfg = Config { otp_max_attempts: 2, ..Config {} }
+    let now = 1_000u64
+
+    provide { std.sys.Host, MemoryAdapter(move mem) } {
+        let code = (try issue_email_otp(cfg, "Ada@Example.com", now)).ok() ?? ""
+        assert code.len() == 6
+
+        // Wrong code increments attempts; second wrong locks out.
+        let wrong1 = if code == "000000" { "999999" } else { "000000" }
+        assert (try verify_email_otp(cfg, "ada@example.com", wrong1, now + 10)).is_err()
+        let wrong = if code == "111111" { "222222" } else { "111111" }
+        let locked = try verify_email_otp(cfg, "ada@example.com", wrong, now + 20)
+        assert locked.is_err()
+
+        // Fresh OTP verifies once, then replay fails.
+        let fresh = (try issue_email_otp(cfg, "ada@example.com", now + 100)).ok() ?? ""
+        assert (try verify_email_otp(cfg, "ada@example.com", fresh.clone(), now + 110)).is_ok()
+        assert (try verify_email_otp(cfg, "ada@example.com", fresh, now + 120)).is_err()
+
+        // Enrollment grant is single-use and email-bound.
+        let grant = (try issue_enroll_grant(cfg, "ada@example.com", now + 200)).ok() ?? ""
+        assert (try consume_enroll_grant(grant.clone(), "other@example.com", now + 210)).is_err()
+        // Consumed on first read (even mismatch) to prevent brute force.
+        assert (try consume_enroll_grant(grant, "ada@example.com", now + 220)).is_err()
+
+        let g2 = (try issue_enroll_grant(cfg, "ada@example.com", now + 300)).ok() ?? ""
+        assert (try consume_enroll_grant(g2, "ada@example.com", now + 310)).is_ok()
+    }
+}
+
+test "OAuth links verified emails, rejects unverified collisions, and enforces PKCE" {
+    let mem = std.sync.Mutex.new(MemoryStore.new())
+    let cfg = Config {}
+    let now = 5_000u64
+
+    provide { std.sys.Host, MemoryAdapter(move mem) } {
+        let u1 = (try resolve_oauth_profile(OAuthProfile {
+            providerId: "github",
+            accountId: "gh_42",
+            email: "ada@example.com",
+            emailVerified: true,
+            name: "Ada",
+        }, "developer", now)).ok() ?? User { id: "", name: "", email: "" }
+        assert u1.email == "ada@example.com"
+
+        // Second provider with verified email links to same user.
+        let u2 = (try resolve_oauth_profile(OAuthProfile {
+            providerId: "google",
+            accountId: "gg_99",
+            email: "ada@example.com",
+            emailVerified: true,
+            name: "Ada Lovelace",
+        }, "developer", now + 10)).ok() ?? User { id: "", name: "", email: "" }
+        assert u2.id == u1.id
+
+        // Unverified email collision is refused.
+        let collision = try resolve_oauth_profile(OAuthProfile {
+            providerId: "discord",
+            accountId: "ds_7",
+            email: "ada@example.com",
+            emailVerified: false,
+            name: "Spoof",
+        }, "developer", now + 20)
+        assert collision.is_err()
+
+        // PKCE auth code is single-use, redirect-locked, and S256-bound.
+        let verifier = "verifier-secret-value-1234567890"
+        let challenge = pkce_challenge(verifier)
+        let code = (try issue_auth_code(cfg, u1.id.clone(), "deploy", "http://localhost:8080/cb", challenge, now)).ok() ?? ""
+        assert (try exchange_auth_code(code.clone(), "http://evil.example/cb", verifier, now + 10)).is_err()
+        // Already consumed on previous read.
+        assert (try exchange_auth_code(code, "http://localhost:8080/cb", verifier, now + 20)).is_err()
+
+        let code2 = (try issue_auth_code(cfg, u1.id.clone(), "deploy", "http://localhost:8080/cb", pkce_challenge(verifier), now)).ok() ?? ""
+        let exchanged = (try exchange_auth_code(code2, "http://localhost:8080/cb", verifier, now + 30)).ok() ?? AuthCodePayload {
+            userId: "", scope: "", redirectUri: "", codeChallenge: "",
+        }
+        assert exchanged.userId == u1.id && exchanged.scope == "deploy"
+    }
+}
+
+test "passkey sign count check allows 0->0 and rejects regressions" {
+    assert sign_count_ok(0, 0)
+    assert sign_count_ok(0, 1)
+    assert sign_count_ok(5, 6)
+    assert !sign_count_ok(5, 5)
+    assert !sign_count_ok(5, 4)
+}
+
+test "auth layer accepts Bearer and encrypted cookie and returns invalid_token on 401" {
+    let mem = std.sync.Mutex.new(MemoryStore.new())
+    let secret = Vec.filled<u8>(64, 42u8)
+    let cfg = Config.for_origin("http://localhost:3000", "localhost", secret)
+
+    provide { std.sys.Host, MemoryAdapter(move mem) } {
+        let now = now_ms()
+        let user = (try Adapter.create_user(User {
+            id: "usr_http",
+            name: "Grace",
+            email: "grace@example.com",
+            emailVerified: true,
+            role: "owner",
+            createdAtMs: now,
+            updatedAtMs: now,
+        })).ok() ?? User { id: "", name: "", email: "" }
+        let issued = (try issue_session(cfg, user.clone(), true, "127.0.0.1", "test", 60_000, now)).ok() ?? IssuedSession {
+            token: "",
+            session: Session { id: "", userId: "", tokenHash: "", expiresAtMs: 0 },
+            user: user.clone(),
+        }
+        let .Ok(key) = try cfg.cookie_key() else { assert false; return }
+        let jar = (try session_cookie_jar(cfg, issued.token.clone())).ok() ?? bxum.extra.PrivateCookieJar.from_headers(bxum.HeaderMap.new(), key)
+        let resp_with_cookie = bxum.IntoResponse.into_response(jar)
+        let set_cookie = match resp_with_cookie.headers.get("set-cookie") { .Some(v) => v.to_owned(), .None => "" }
+        let cookie_pair = set_cookie[0..std.bytes.find_byte(set_cookie, 0, set_cookie.len(), ';')].clone()
+
+        // Anonymous request -> 401 invalid_token.
+        let unauth = bxum.oneshot(bxum.Request.new(.Get, "/me"), { mut r =>
+            layer(mut r, cfg.clone()) { mut r =>
+                require_auth(mut r) { mut r =>
+                    r.get0("/me", { => "nope" })
+                }
+            }
+        })?
+        assert unauth.status is .Unauthorized
+        assert unauth.text().contains("\"invalid_token\"")
+
+        // Bearer token -> 200.
+        let bearer_req = bxum.Request.new(.Get, "/me").with_header("authorization", "Bearer ${issued.token}")
+        let bearer_res = bxum.oneshot(move bearer_req, { mut r =>
+            layer(mut r, cfg.clone()) { mut r =>
+                require_auth(mut r) { mut r =>
+                    r.get("/me", { (auth: CurrentAuth) -> str => auth.user.email.clone() })
+                }
+            }
+        })?
+        assert bearer_res.status is .Ok
+        assert bearer_res.text() == "grace@example.com"
+
+        // Encrypted cookie -> 200.
+        let cookie_req = bxum.Request.new(.Get, "/me").with_header("cookie", cookie_pair)
+        let cookie_res = bxum.oneshot(move cookie_req, { mut r =>
+            layer(mut r, cfg.clone()) { mut r =>
+                require_auth(mut r) { mut r =>
+                    r.get("/me", { (auth: CurrentAuth) -> str => auth.user.email.clone() })
+                }
+            }
+        })?
+        assert cookie_res.status is .Ok
+        assert cookie_res.text() == "grace@example.com"
+    }
+}

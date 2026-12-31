@@ -1,0 +1,339 @@
+/// WebAuthn Passkey (ES256 / P-256) challenge lifecycle, CBOR/COSE parsing,
+/// attestation/assertion verification, and replay-protected credential storage.
+namespace bxum.auth
+
+/// Stored payload for a pending WebAuthn ceremony challenge.
+@derive(std.Json, Eq, Show)
+pub struct PasskeyChallenge {
+    pub challenge: str,
+    pub email: str,
+    pub kind: str,
+    pub rpId: str,
+    pub origin: str,
+}
+
+/// Verified registration output before storage.
+@derive(std.Json, Eq, Show)
+pub struct ParsedCredential {
+    pub credentialId: str,
+    pub x: Vec<u8>,
+    pub y: Vec<u8>,
+    pub signCount: u64,
+}
+
+priv fn webauthn_identifier(challenge: str) -> str {
+    "webauthn:${challenge.trim()}"
+}
+
+/// Issues a single-use WebAuthn ceremony challenge stored in `verifications`.
+pub fn issue_passkey_challenge(config: Config, email: str, kind: str, at_ms: u64) -> PasskeyChallenge needs { Adapter, std.sys.Random } fails { AuthError } {
+    let challenge = mint_token("", 32)?
+    let payload = PasskeyChallenge {
+        challenge: challenge.clone(),
+        email: std.text.lower(email.trim()),
+        kind: kind.clone(),
+        rpId: config.rp_id.clone(),
+        origin: config.origin.clone(),
+    }
+    let id = mint_id("ver_")?
+    let rec = Verification {
+        id,
+        identifier: webauthn_identifier(challenge.clone()),
+        value: std.json.encode(payload),
+        expiresAtMs: at_ms + config.webauthn_ttl_ms,
+        attempts: 0,
+        used: false,
+        createdAtMs: at_ms,
+        updatedAtMs: at_ms,
+    }
+    let _ = Adapter.upsert_verification(rec)?
+    payload
+}
+
+/// Consumes a single-use WebAuthn challenge and verifies expiry.
+pub fn consume_passkey_challenge(challenge: str, at_ms: u64) -> PasskeyChallenge needs { Adapter } fails { AuthError } {
+    let key = webauthn_identifier(challenge)
+    let .Some(rec) = Adapter.find_verification(key.clone())? else {
+        fail AuthError.unauthorized("Passkey challenge is unknown, expired, or already used.")
+    }
+    Adapter.delete_verification(key)?
+    if !rec.is_live(at_ms) {
+        fail AuthError.unauthorized("Passkey challenge has expired.")
+    }
+    let .Some(payload) = (try std.json.decode<PasskeyChallenge>(rec.value)).ok() else {
+        fail AuthError.internal("Stored passkey challenge is unreadable.")
+    }
+    payload
+}
+
+/// Verifies a WebAuthn ES256 (P-256) signature over `authData || SHA-256(clientDataJSON)`.
+pub fn verify_passkey_es256(
+    auth_data: [u8],
+    client_data_json: [u8],
+    sig_r_32: [u8],
+    sig_s_32: [u8],
+    pub_qx_32: [u8],
+    pub_qy_32: [u8],
+) -> bool {
+    if sig_r_32.len() != 32 || sig_s_32.len() != 32 || pub_qx_32.len() != 32 || pub_qy_32.len() != 32 {
+        return false
+    }
+    let client_hash = std.crypto.sha256(client_data_json)
+    let signed = std.bytes.Bytes.with_capacity(auth_data.len() + 32)
+    signed.push_bytes(auth_data)
+    signed.push_bytes(client_hash)
+    let msg_hash = std.crypto.sha256(signed.view_of())
+    let r = be_to_limbs(sig_r_32)
+    let s = be_to_limbs(sig_s_32)
+    let qx = be_to_limbs(pub_qx_32)
+    let qy = be_to_limbs(pub_qy_32)
+    p256_verify(msg_hash, r, s, qx, qy)
+}
+
+priv fn cbor_arg(data: [u8], pos: u64) -> Option<(u64, u64, u64)> {
+    if pos >= data.len() { return .None }
+    let initial = data[pos]
+    let major = (initial / 32u8).to_u64()
+    let info = (initial % 32u8).to_u64()
+    if info < 24 { return .Some((major, info, pos + 1)) }
+    if info == 24 {
+        if pos + 1 >= data.len() { return .None }
+        return .Some((major, data[pos + 1].to_u64(), pos + 2))
+    }
+    if info == 25 {
+        if pos + 2 >= data.len() { return .None }
+        let v = data[pos + 1].to_u64() * 256 + data[pos + 2].to_u64()
+        return .Some((major, v, pos + 3))
+    }
+    if info == 26 {
+        if pos + 4 >= data.len() { return .None }
+        let v = data[pos + 1].to_u64() * 16_777_216 + data[pos + 2].to_u64() * 65_536 + data[pos + 3].to_u64() * 256 + data[pos + 4].to_u64()
+        return .Some((major, v, pos + 5))
+    }
+    if info == 27 {
+        if pos + 8 >= data.len() { return .None }
+        if data[pos + 1] != 0u8 || data[pos + 2] != 0u8 || data[pos + 3] != 0u8 || data[pos + 4] != 0u8 { return .None }
+        let v = data[pos + 5].to_u64() * 16_777_216 + data[pos + 6].to_u64() * 65_536 + data[pos + 7].to_u64() * 256 + data[pos + 8].to_u64()
+        return .Some((major, v, pos + 9))
+    }
+    .None
+}
+
+priv fn cbor_skip(data: [u8], pos: u64) -> Option<u64> {
+    let .Some(h) = cbor_arg(data, pos) else { return .None }
+    let (major, arg, next) = h
+    if major == 0 || major == 1 { return .Some(next) }
+    if major == 2 || major == 3 {
+        if arg > data.len() || next + arg > data.len() { return .None }
+        return .Some(next + arg)
+    }
+    if major == 4 || major == 5 {
+        if arg > data.len() { return .None }
+        let items = if major == 4 { arg } else { arg * 2 }
+        let at = next
+        let i: u64 = 0
+        while i < items {
+            let .Some(after) = cbor_skip(data, at) else { return .None }
+            if after <= at { return .None }
+            at = after
+            i += 1
+        }
+        return .Some(at)
+    }
+    if major == 7 {
+        if arg <= 23 { return .Some(next) }
+        let extra = if arg == 24 { 1u64 } else if arg == 25 { 2u64 } else if arg == 26 { 4u64 } else if arg == 27 { 8u64 } else { return .None }
+        if next + extra > data.len() { return .None }
+        return .Some(next + extra)
+    }
+    .None
+}
+
+priv fn cbor_bytes(data: [u8], pos: u64) -> Option<(Vec<u8>, u64)> {
+    let .Some(h) = cbor_arg(data, pos) else { return .None }
+    let (major, len, next) = h
+    if major != 2 || len > data.len() || next + len > data.len() { return .None }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < len {
+        out.push(data[next + i])
+        i += 1
+    }
+    .Some((out, next + len))
+}
+
+/// Parses a COSE_Key (RFC 8152) for ES256 (P-256) and returns its 32-byte x/y coordinates.
+pub fn parse_cose_p256(cose: [u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let .Some(h) = cbor_arg(cose, 0) else { return .None }
+    let (major, count, pos) = h
+    if major != 5 || count > cose.len() { return .None }
+    let kty = 999u64
+    let alg = 999u64
+    let alg_neg = false
+    let crv = 999u64
+    let x: Vec<u8> = []
+    let y: Vec<u8> = []
+    let have_x = false
+    let have_y = false
+    let at = pos
+    let n: u64 = 0
+    while n < count {
+        let .Some(kh) = cbor_arg(cose, at) else { return .None }
+        let (km, ka, vp) = kh
+        if km == 0 || km == 1 {
+            let is_neg = km == 1
+            let key = if is_neg { ka + 1 } else { ka }
+            if !is_neg && key == 1 {
+                let .Some(vh) = cbor_arg(cose, vp) else { return .None }
+                let (vm, va, after) = vh
+                if vm != 0 { return .None }
+                kty = va; at = after
+            } else if !is_neg && key == 3 {
+                let .Some(vh) = cbor_arg(cose, vp) else { return .None }
+                let (vm, va, after) = vh
+                if vm != 1 { return .None }
+                alg = va + 1; alg_neg = true; at = after
+            } else if is_neg && key == 1 {
+                let .Some(vh) = cbor_arg(cose, vp) else { return .None }
+                let (vm, va, after) = vh
+                if vm != 0 { return .None }
+                crv = va; at = after
+            } else if is_neg && key == 2 {
+                let .Some(found) = cbor_bytes(cose, vp) else { return .None }
+                let (bytes, after) = found
+                x = bytes; have_x = true; at = after
+            } else if is_neg && key == 3 {
+                let .Some(found) = cbor_bytes(cose, vp) else { return .None }
+                let (bytes, after) = found
+                y = bytes; have_y = true; at = after
+            } else {
+                let .Some(after) = cbor_skip(cose, vp) else { return .None }
+                at = after
+            }
+        } else {
+            let .Some(after) = cbor_skip(cose, vp) else { return .None }
+            at = after
+        }
+        n += 1
+    }
+    if kty != 2 || !alg_neg || alg != 7 || crv != 1 || !have_x || !have_y { return .None }
+    if x.len() != 32 || y.len() != 32 { return .None }
+    .Some((x, y))
+}
+
+/// Extracts `authData` from a WebAuthn CBOR attestation object.
+pub fn parse_attestation_object(obj: [u8]) -> Option<Vec<u8>> {
+    let .Some(h) = cbor_arg(obj, 0) else { return .None }
+    let (major, count, pos) = h
+    if major != 5 || count > obj.len() { return .None }
+    let at = pos
+    let n: u64 = 0
+    while n < count {
+        let .Some(kh) = cbor_arg(obj, at) else { return .None }
+        let (km, ka, vp) = kh
+        if km == 3 {
+            if ka > obj.len() || vp + ka > obj.len() { return .None }
+            let name: Vec<u8> = []
+            let i: u64 = 0
+            while i < ka { name.push(obj[vp + i]); i += 1 }
+            let val = vp + ka
+            if std.text.from_utf8_lossy(name) == "authData" {
+                let .Some(found) = cbor_bytes(obj, val) else { return .None }
+                let (auth, _) = found
+                if auth.len() == 0 { return .None }
+                return .Some(auth)
+            }
+            let .Some(after) = cbor_skip(obj, val) else { return .None }
+            at = after
+        } else {
+            let .Some(val) = cbor_skip(obj, at) else { return .None }
+            let .Some(after) = cbor_skip(obj, val) else { return .None }
+            at = after
+        }
+        n += 1
+    }
+    .None
+}
+
+/// Parses registration `authData` (`AT` flag required).
+pub fn parse_auth_data(auth: [u8]) -> Option<ParsedCredential> {
+    if auth.len() < 55 { return .None }
+    let flags = auth[32]
+    if (flags & 64u8) == 0u8 { return .None }
+    let sign = auth[33].to_u64() * 16_777_216 + auth[34].to_u64() * 65_536 + auth[35].to_u64() * 256 + auth[36].to_u64()
+    let cred_len = auth[53].to_u64() * 256 + auth[54].to_u64()
+    if cred_len > auth.len() || 55 + cred_len > auth.len() { return .None }
+    let cred: Vec<u8> = []
+    let i: u64 = 0
+    while i < cred_len { cred.push(auth[55 + i]); i += 1 }
+    let .Some(keys) = parse_cose_p256(auth[55 + cred_len..]) else { return .None }
+    let (x, y) = keys
+    .Some(ParsedCredential { credentialId: b64u_encode(cred), x, y, signCount: sign })
+}
+
+/// Verifies `auth_data[0..32] == SHA-256(rp_id)`.
+pub fn rp_hash_matches(auth_data: [u8], rp_id: str) -> bool {
+    if auth_data.len() < 32 { return false }
+    let expected = std.crypto.sha256(std.bytes.of_str(rp_id).view_of())
+    let i: u64 = 0
+    while i < 32 {
+        if auth_data[i] != expected[i] { return false }
+        i += 1
+    }
+    true
+}
+
+/// Verifies WebAuthn `clientDataJSON` type, challenge, and origin.
+pub fn verify_client_data(client_json: [u8], expected_type: str, expected_challenge: str, expected_origin: str) -> bool {
+    let text = std.text.from_utf8_lossy(client_json)
+    let .Some(typ) = json_string_field(text, "type") else { return false }
+    let .Some(challenge) = json_string_field(text, "challenge") else { return false }
+    let .Some(origin) = json_string_field(text, "origin") else { return false }
+    typ == expected_type && challenge == expected_challenge && origin == expected_origin
+}
+
+/// Verifies a WebAuthn registration ceremony.
+pub fn verify_registration(attestation_object: [u8], client_json: [u8], challenge: str, rp_id: str, origin: str) -> Option<ParsedCredential> {
+    if !verify_client_data(client_json, "webauthn.create", challenge, origin) { return .None }
+    let .Some(auth_data) = parse_attestation_object(attestation_object) else { return .None }
+    if !rp_hash_matches(auth_data, rp_id) { return .None }
+    parse_auth_data(auth_data)
+}
+
+/// Verifies a WebAuthn assertion ceremony and returns the updated sign counter.
+pub fn verify_assertion(
+    auth_data: [u8],
+    client_json: [u8],
+    signature: [u8],
+    credential_x: [u8],
+    credential_y: [u8],
+    rp_id: str,
+    challenge: str,
+    origin: str,
+    require_uv: bool,
+) -> Option<u64> {
+    if signature.len() != 64 || credential_x.len() != 32 || credential_y.len() != 32 { return .None }
+    if !verify_client_data(client_json, "webauthn.get", challenge, origin) { return .None }
+    if auth_data.len() < 37 || !rp_hash_matches(auth_data, rp_id) { return .None }
+    let flags = auth_data[32]
+    if (flags & 1u8) == 0u8 { return .None }
+    if require_uv && (flags & 4u8) == 0u8 { return .None }
+    if !verify_passkey_es256(auth_data, client_json, signature[0..32], signature[32..64], credential_x, credential_y) { return .None }
+    .Some(auth_data[33].to_u64() * 16_777_216 + auth_data[34].to_u64() * 65_536 + auth_data[35].to_u64() * 256 + auth_data[36].to_u64())
+}
+
+/// Replay-protection check for WebAuthn signature counters.
+/// Allows `0 -> 0` (synced/platform passkeys that do not maintain counters),
+/// otherwise requires strict monotonic increase.
+pub fn sign_count_ok(previous: u64, next: u64) -> bool {
+    if previous == 0 && next == 0 { return true }
+    next > previous
+}
+
+/// Updates a stored passkey's sign counter with replay protection.
+pub fn advance_passkey_sign_count(passkey: Passkey, next_count: u64, at_ms: u64) needs { Adapter } fails { AuthError } {
+    if !sign_count_ok(passkey.signCount, next_count) {
+        fail AuthError.unauthorized("Passkey sign counter regressed; this authenticator may be cloned.")
+    }
+    Adapter.update_passkey_sign_count(passkey.credentialId.clone(), next_count, at_ms)?
+}

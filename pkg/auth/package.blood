@@ -1,0 +1,22 @@
+/// `bxum.auth`: passwordless authentication for bxum, modeled on Better Auth's
+/// modular database adapter (`users`, `sessions`, `accounts`, `verifications`,
+/// `passkeys`) and Pocket ID's passkey-first security model.
+///
+/// Only strong passwordless methods are supported:
+/// - WebAuthn passkeys (ES256 / P-256)
+/// - Email OTP (verification, passkey enrollment/recovery, optional sign-in)
+/// - OAuth 2.0 / OIDC account linking & PKCE authorization codes
+///
+/// There are intentionally no password fields, password hashes, or legacy
+/// credential tables anywhere in the schema or API.
+Package {
+    name: "bxum.auth"
+    version: "0.8.0"
+    src: "src"
+    caps: [.Clock, .Fs, .Net, .Random, .Scheduler]
+    test_caps: [.Clock, .Fs, .Net, .Random, .Scheduler]
+    deps: [
+        Dep { name: "bxum", caps: [.Fs, .Net, .Scheduler] }
+        Dep { name: "bxum.extra", caps: [.Fs, .Net, .Random, .Scheduler] }
+    ]
+}

@@ -40,6 +40,7 @@ Split much as axum's crates are. An app needs `bxum` and `bxum.server`; the othe
 | [`bxum.extra`](pkg/extra) | cookies, typed headers, typed paths, `Either`, JSON lines | `axum-extra` |
 | [`bxum.layers`](pkg/layers) | CORS, tracing, compression, authorization, rate limits, static files | `tower-http` |
 | [`bxum.inertia`](pkg/inertia) | pages of ilha, React, Vue or Svelte components, without an API | |
+| [`bxum.auth`](pkg/auth) | passwordless auth (passkeys, Email OTP, OAuth/OIDC) with a Better Auth–style adapter | |
 
 A package's name is also how its names start: `bxum.Router`, `bxum.extra.CookieJar`. Blood finds a method only in the package of its type, so what `bxum.ws`, `bxum.extra` and `bxum.layers` add to a router is a function that takes the router first:
 

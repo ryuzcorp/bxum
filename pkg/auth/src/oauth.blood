@@ -1,0 +1,216 @@
+/// OAuth 2.0 / OIDC account linking (`accounts`), state & PKCE authorization
+/// codes (`verifications`), and RFC 8414 Authorization Server metadata.
+namespace bxum.auth
+
+/// RFC 8414 OAuth 2.0 Authorization Server Metadata served at
+/// `/.well-known/oauth-authorization-server`.
+@derive(std.Json, Eq, Show)
+pub struct OAuthServerMetadata {
+    pub issuer: str,
+    pub authorization_endpoint: str,
+    pub token_endpoint: str,
+    pub userinfo_endpoint: str,
+    pub revocation_endpoint: str,
+    pub response_types_supported: Vec<str>,
+    pub grant_types_supported: Vec<str>,
+    pub code_challenge_methods_supported: Vec<str>,
+}
+
+pub fn OAuthServerMetadata.for_origin(origin: str) -> OAuthServerMetadata {
+    OAuthServerMetadata {
+        issuer: origin.clone(),
+        authorization_endpoint: "${origin}/oauth/authorize",
+        token_endpoint: "${origin}/oauth/token",
+        userinfo_endpoint: "${origin}/oauth/userinfo",
+        revocation_endpoint: "${origin}/oauth/revoke",
+        response_types_supported: ["code"].to_vec(),
+        grant_types_supported: ["authorization_code", "refresh_token"].to_vec(),
+        code_challenge_methods_supported: ["S256"].to_vec(),
+    }
+}
+
+/// Stored payload for a pending OAuth authorization code.
+@derive(std.Json, Eq, Show)
+pub struct AuthCodePayload {
+    pub userId: str,
+    pub scope: str,
+    pub redirectUri: str,
+    pub codeChallenge: str,
+    pub codeChallengeMethod: str = "S256",
+}
+
+priv fn oauth_state_identifier(state: str) -> str {
+    "oauth_state:${sha256_hex(state.trim())}"
+}
+
+priv fn auth_code_identifier(code: str) -> str {
+    "oauth_code:${sha256_hex(code.trim())}"
+}
+
+/// Stores a short-lived CSRF state token for an outbound OAuth login/link flow.
+pub fn issue_oauth_state(config: Config, payload: str, at_ms: u64) -> str needs { Adapter, std.sys.Random } fails { AuthError } {
+    let state = mint_token("", 24)?
+    let id = mint_id("ver_")?
+    let rec = Verification {
+        id,
+        identifier: oauth_state_identifier(state.clone()),
+        value: payload.clone(),
+        expiresAtMs: at_ms + config.oauth_state_ttl_ms,
+        attempts: 0,
+        used: false,
+        createdAtMs: at_ms,
+        updatedAtMs: at_ms,
+    }
+    let _ = Adapter.upsert_verification(rec)?
+    state
+}
+
+/// Consumes a single-use OAuth CSRF state token and returns its stored payload.
+pub fn consume_oauth_state(state: str, at_ms: u64) -> str needs { Adapter } fails { AuthError } {
+    let key = oauth_state_identifier(state)
+    let .Some(rec) = Adapter.find_verification(key.clone())? else {
+        fail AuthError.unauthorized("OAuth state is invalid or expired.")
+    }
+    Adapter.delete_verification(key)?
+    if !rec.is_live(at_ms) {
+        fail AuthError.unauthorized("OAuth state is invalid or expired.")
+    }
+    rec.value
+}
+
+/// Issues a single-use, S256 PKCE-bound, redirect-locked OAuth authorization code.
+pub fn issue_auth_code(
+    config: Config,
+    user_id: str,
+    scope: str,
+    redirect_uri: str,
+    code_challenge: str,
+    at_ms: u64,
+) -> str needs { Adapter, std.sys.Random } fails { AuthError } {
+    if code_challenge.trim().is_empty() {
+        fail AuthError.invalid_request("PKCE S256 code_challenge is required.")
+    }
+    let code = mint_token(config.token_prefix.clone(), 32)?
+    let id = mint_id("ver_")?
+    let payload = AuthCodePayload {
+        userId: user_id.clone(),
+        scope: scope.clone(),
+        redirectUri: redirect_uri.clone(),
+        codeChallenge: code_challenge.trim(),
+        codeChallengeMethod: "S256",
+    }
+    let rec = Verification {
+        id,
+        identifier: auth_code_identifier(code.clone()),
+        value: std.json.encode(payload),
+        expiresAtMs: at_ms + config.auth_code_ttl_ms,
+        attempts: 0,
+        used: false,
+        createdAtMs: at_ms,
+        updatedAtMs: at_ms,
+    }
+    let _ = Adapter.upsert_verification(rec)?
+    code
+}
+
+/// Exchanges a single-use authorization code, validating expiry, redirect URI lock,
+/// and S256 PKCE verifier. Always deletes the code on read to prevent replay.
+pub fn exchange_auth_code(code: str, redirect_uri: str, code_verifier: str, at_ms: u64) -> AuthCodePayload needs { Adapter } fails { AuthError } {
+    let key = auth_code_identifier(code)
+    let .Some(rec) = Adapter.find_verification(key.clone())? else {
+        fail AuthError.invalid_token("Authorization code is invalid or was already used.")
+    }
+    Adapter.delete_verification(key)?
+    if !rec.is_live(at_ms) {
+        fail AuthError.invalid_token("Authorization code has expired.")
+    }
+    let .Some(payload) = (try std.json.decode<AuthCodePayload>(rec.value)).ok() else {
+        fail AuthError.internal("Stored authorization code is unreadable.")
+    }
+    if !payload.redirectUri.is_empty() && payload.redirectUri != redirect_uri {
+        fail AuthError.invalid_request("redirect_uri does not match the authorization request.")
+    }
+    if payload.codeChallengeMethod != "S256" || !pkce_verify(code_verifier, payload.codeChallenge.clone()) {
+        fail AuthError.unauthorized("PKCE code_verifier check failed.")
+    }
+    payload
+}
+
+/// Resolves an external OAuth/OIDC sign-in:
+/// 1. Existing linked `(providerId, accountId)` updates tokens and returns its user.
+/// 2. Verified matching email links to the existing user (never auto-links unverified email).
+/// 3. Otherwise creates a new user and links the account.
+pub fn resolve_oauth_profile(profile: OAuthProfile, default_role: str, at_ms: u64) -> User needs { Adapter, std.sys.Random } fails { AuthError } {
+    if Adapter.find_account(profile.providerId.clone(), profile.accountId.clone())? is .Some(existing_acc) {
+        let updated = Account {
+            accessToken: profile.accessToken.clone(),
+            refreshToken: profile.refreshToken.clone(),
+            idToken: profile.idToken.clone(),
+            accessTokenExpiresAtMs: profile.accessTokenExpiresAtMs,
+            refreshTokenExpiresAtMs: profile.refreshTokenExpiresAtMs,
+            scope: profile.scope.clone(),
+            updatedAtMs: at_ms,
+            ..existing_acc
+        }
+        let _ = Adapter.upsert_account(updated)?
+        let .Some(user) = Adapter.find_user_by_id(updated.userId.clone())? else {
+            fail AuthError.not_found("Linked user account not found.")
+        }
+        return user
+    }
+    let clean_email = std.text.lower(profile.email.trim())
+    let user = if profile.emailVerified && !clean_email.is_empty() {
+        match Adapter.find_user_by_email(clean_email.clone())? {
+            .Some(u) => u,
+            .None => {
+                let uid = mint_id("usr_")?
+                let display = if profile.name.is_empty() { clean_email.clone() } else { profile.name.clone() }
+                Adapter.create_user(User {
+                    id: uid,
+                    name: display,
+                    email: clean_email.clone(),
+                    emailVerified: true,
+                    image: profile.image.clone(),
+                    role: default_role.clone(),
+                    createdAtMs: at_ms,
+                    updatedAtMs: at_ms,
+                })?
+            },
+        }
+    } else {
+        if clean_email.is_empty() {
+            fail AuthError.invalid_request("OAuth provider did not supply an email address.")
+        }
+        if Adapter.find_user_by_email(clean_email.clone())? is .Some {
+            fail AuthError.conflict("An account already exists for this email; sign in and link the provider.")
+        }
+        let uid = mint_id("usr_")?
+        let display = if profile.name.is_empty() { clean_email.clone() } else { profile.name.clone() }
+        Adapter.create_user(User {
+            id: uid,
+            name: display,
+            email: clean_email,
+            emailVerified: false,
+            image: profile.image.clone(),
+            role: default_role.clone(),
+            createdAtMs: at_ms,
+            updatedAtMs: at_ms,
+        })?
+    }
+    let acc_id = mint_id("acc_")?
+    let _ = Adapter.upsert_account(Account {
+        id: acc_id,
+        userId: user.id.clone(),
+        accountId: profile.accountId.clone(),
+        providerId: profile.providerId.clone(),
+        accessToken: profile.accessToken.clone(),
+        refreshToken: profile.refreshToken.clone(),
+        idToken: profile.idToken.clone(),
+        accessTokenExpiresAtMs: profile.accessTokenExpiresAtMs,
+        refreshTokenExpiresAtMs: profile.refreshTokenExpiresAtMs,
+        scope: profile.scope.clone(),
+        createdAtMs: at_ms,
+        updatedAtMs: at_ms,
+    })?
+    user
+}

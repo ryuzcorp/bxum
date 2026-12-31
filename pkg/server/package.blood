@@ -1,7 +1,7 @@
 /// `bxum.server`: the HTTP/1.1 server. tower-serve's place.
 Package {
     name: "bxum.server"
-    version: "0.7.0"
+    version: "0.8.0"
     src: "src"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
     test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]

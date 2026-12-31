@@ -1,0 +1,188 @@
+/// Passwordless core models modeled on Better Auth's database schema and
+/// Pocket ID's passkey-first design. There is intentionally no password field.
+namespace bxum.auth
+
+/// Structured error codes returned by `bxum.auth` helpers and middleware.
+@derive(Copy, Eq, Show)
+pub enum ErrorCode {
+    InvalidRequest,
+    InvalidToken,
+    Unauthorized,
+    Forbidden,
+    NotFound,
+    Conflict,
+    RateLimited,
+    InternalError,
+}
+
+pub fn ErrorCode.as_str(code: ErrorCode) -> str {
+    match code {
+        .InvalidRequest => "invalid_request",
+        .InvalidToken => "invalid_token",
+        .Unauthorized => "unauthorized",
+        .Forbidden => "forbidden",
+        .NotFound => "not_found",
+        .Conflict => "conflict",
+        .RateLimited => "rate_limited",
+        .InternalError => "internal_error",
+    }
+}
+
+pub fn ErrorCode.http_status(code: ErrorCode) -> bxum.StatusCode {
+    match code {
+        .InvalidRequest => .BadRequest,
+        .InvalidToken | .Unauthorized => .Unauthorized,
+        .Forbidden => .Forbidden,
+        .NotFound => .NotFound,
+        .Conflict => .Conflict,
+        .RateLimited => .TooManyRequests,
+        .InternalError => .InternalServerError,
+    }
+}
+
+/// Error raised by `bxum.auth` operations.
+@derive(std.Json, Eq, Show)
+pub struct AuthError {
+    pub code: str,
+    pub message: str,
+    pub status: u16,
+}
+
+pub fn AuthError.new(code: ErrorCode, message: str) -> AuthError {
+    AuthError {
+        code: code.as_str(),
+        message: message.clone(),
+        status: code.http_status().as_u16(),
+    }
+}
+
+pub fn AuthError.invalid_request(message: str) -> AuthError { AuthError.new(.InvalidRequest, message) }
+pub fn AuthError.invalid_token(message: str) -> AuthError { AuthError.new(.InvalidToken, message) }
+pub fn AuthError.unauthorized(message: str) -> AuthError { AuthError.new(.Unauthorized, message) }
+pub fn AuthError.forbidden(message: str) -> AuthError { AuthError.new(.Forbidden, message) }
+pub fn AuthError.not_found(message: str) -> AuthError { AuthError.new(.NotFound, message) }
+pub fn AuthError.conflict(message: str) -> AuthError { AuthError.new(.Conflict, message) }
+pub fn AuthError.rate_limited(message: str) -> AuthError { AuthError.new(.RateLimited, message) }
+pub fn AuthError.internal(message: str) -> AuthError { AuthError.new(.InternalError, message) }
+
+/// Wire error body returned by `bxum.auth` HTTP middleware (`{ "error": "...", "message": "..." }`).
+@derive(std.Json, Eq, Show)
+pub struct ErrorBody {
+    pub error: str,
+    pub message: str,
+}
+
+/// Converts an `AuthError` into a JSON HTTP response.
+pub fn AuthError.into_response(err: AuthError) -> bxum.Response {
+    let status = bxum.StatusCode.from_u16(err.status)
+    let body = std.json.encode(ErrorBody { error: err.code.clone(), message: err.message.clone() })
+    let res = bxum.Response.new(status).with_header("content-type", "application/json")
+    res.body = .Bytes { bytes: std.text.into_bytes(body).into_vec() }
+    res
+}
+
+/// Core `user` record (Better Auth core schema).
+@derive(std.Json, Eq, Show, bind.Pack)
+pub struct User {
+    pub id: str,
+    pub name: str,
+    pub email: str,
+    pub emailVerified: bool = false,
+    pub image: str = "",
+    pub role: str = "user",
+    pub createdAtMs: u64 = 0,
+    pub updatedAtMs: u64 = 0,
+}
+
+/// Core `session` record (Better Auth core schema).
+/// Only the SHA-256 hex digest of the bearer/cookie token is stored.
+@derive(std.Json, Eq, Show, bind.Pack)
+pub struct Session {
+    pub id: str,
+    pub userId: str,
+    pub tokenHash: str,
+    pub expiresAtMs: u64,
+    pub ipAddress: str = "",
+    pub userAgent: str = "",
+    pub mfaVerified: bool = false,
+    pub revokedAtMs: Option<u64> = .None,
+    pub createdAtMs: u64 = 0,
+    pub updatedAtMs: u64 = 0,
+}
+
+/// True when the session is neither revoked nor expired at `now_ms`.
+pub fn Session.is_active(s: Session, now_ms: u64) -> bool {
+    s.revokedAtMs is .None && now_ms <= s.expiresAtMs
+}
+
+/// Core `account` record for linked OAuth / OIDC identities (Better Auth core schema).
+/// Passwords are intentionally excluded.
+@derive(std.Json, Eq, Show)
+pub struct Account {
+    pub id: str,
+    pub userId: str,
+    pub accountId: str,
+    pub providerId: str,
+    pub accessToken: str = "",
+    pub refreshToken: str = "",
+    pub idToken: str = "",
+    pub accessTokenExpiresAtMs: Option<u64> = .None,
+    pub refreshTokenExpiresAtMs: Option<u64> = .None,
+    pub scope: str = "",
+    pub createdAtMs: u64 = 0,
+    pub updatedAtMs: u64 = 0,
+}
+
+/// Core `verification` record shared by Email OTP, enrollment/recovery grants,
+/// WebAuthn ceremony challenges, OAuth states, and PKCE authorization codes.
+@derive(std.Json, Eq, Show)
+pub struct Verification {
+    pub id: str,
+    pub identifier: str,
+    pub value: str,
+    pub expiresAtMs: u64,
+    pub attempts: u64 = 0,
+    pub used: bool = false,
+    pub createdAtMs: u64 = 0,
+    pub updatedAtMs: u64 = 0,
+}
+
+/// True when the verification entry is unused and unexpired at `now_ms`.
+pub fn Verification.is_live(v: Verification, now_ms: u64) -> bool {
+    !v.used && now_ms <= v.expiresAtMs
+}
+
+/// `passkey` credential record (Better Auth passkey plugin + Pocket ID).
+/// Stores raw P-256 (ES256) public key coordinates and replay counter.
+@derive(std.Json, Eq, Show)
+pub struct Passkey {
+    pub id: str,
+    pub userId: str,
+    pub name: str = "Passkey",
+    pub credentialId: str,
+    pub publicKeyX: Vec<u8>,
+    pub publicKeyY: Vec<u8>,
+    pub signCount: u64 = 0,
+    pub deviceType: str = "multiDevice",
+    pub backedUp: bool = false,
+    pub transports: Vec<str> = [],
+    pub createdAtMs: u64 = 0,
+    pub lastUsedAtMs: Option<u64> = .None,
+}
+
+/// Normalized identity claims returned by an external OAuth/OIDC provider.
+@derive(std.Json, Eq, Show)
+pub struct OAuthProfile {
+    pub providerId: str,
+    pub accountId: str,
+    pub email: str,
+    pub emailVerified: bool = false,
+    pub name: str = "",
+    pub image: str = "",
+    pub accessToken: str = "",
+    pub refreshToken: str = "",
+    pub idToken: str = "",
+    pub accessTokenExpiresAtMs: Option<u64> = .None,
+    pub refreshTokenExpiresAtMs: Option<u64> = .None,
+    pub scope: str = "",
+}

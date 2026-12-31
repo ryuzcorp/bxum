@@ -1,0 +1,181 @@
+/// Encoding, hashing, constant-time comparison, CSPRNG token minting, and S256 PKCE.
+namespace bxum.auth
+
+/// Encodes raw bytes as lowercase hexadecimal.
+pub fn hex_encode(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = str.with_capacity(bytes.len() * 2)
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i].to_u64()
+        let hi = b / 16
+        let lo = b % 16
+        out.push(digits[hi..hi + 1])
+        out.push(digits[lo..lo + 1])
+        i += 1
+    }
+    out
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10u8) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10u8) }
+    .None
+}
+
+/// Decodes a hexadecimal string into raw bytes; `.None` on odd length or invalid digits.
+pub fn hex_decode(text: str) -> Option<Vec<u8>> {
+    let s = text.trim()
+    if s.len() % 2 != 0 { return .None }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let .Some(hi) = hex_val(s.byte(i)) else { return .None }
+        let .Some(lo) = hex_val(s.byte(i + 1)) else { return .None }
+        out.push(hi * 16u8 + lo)
+        i += 2
+    }
+    .Some(out)
+}
+
+/// Lowercase hex SHA-256 of raw bytes.
+pub fn sha256_hex_bytes(raw: [u8]) -> str {
+    hex_encode(std.crypto.sha256(raw))
+}
+
+/// Lowercase hex SHA-256 of a UTF-8 string.
+pub fn sha256_hex(input: str) -> str {
+    sha256_hex_bytes(std.bytes.of_str(input).view_of())
+}
+
+/// Constant-time ASCII byte equality check for token hashes, OTP digests, and PKCE checks.
+pub fn constant_time_eq(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let diff: u8 = 0
+    let i: u64 = 0
+    while i < a.len() {
+        diff = diff | (a.byte(i) ^ b.byte(i))
+        i += 1
+    }
+    diff == 0
+}
+
+/// Encodes raw bytes as unpadded RFC 4648 base64url.
+pub fn b64u_encode(raw: [u8]) -> str {
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    let out = str.with_capacity((raw.len() * 4 + 2) / 3)
+    let i: u64 = 0
+    while i < raw.len() {
+        let b0 = raw[i].to_u64()
+        let b1 = if i + 1 < raw.len() { raw[i + 1].to_u64() } else { 0u64 }
+        let b2 = if i + 2 < raw.len() { raw[i + 2].to_u64() } else { 0u64 }
+        let triple = (b0 << 16) | (b1 << 8) | b2
+        let c0 = (triple >> 18) & 63
+        let c1 = (triple >> 12) & 63
+        out.push(alpha[c0..c0 + 1])
+        out.push(alpha[c1..c1 + 1])
+        if i + 1 < raw.len() {
+            let c2 = (triple >> 6) & 63
+            out.push(alpha[c2..c2 + 1])
+        }
+        if i + 2 < raw.len() {
+            let c3 = triple & 63
+            out.push(alpha[c3..c3 + 1])
+        }
+        i += 3
+    }
+    out
+}
+
+priv fn b64u_val(b: u8) -> Option<u64> {
+    if b >= 'A' && b <= 'Z' { return .Some((b - 'A').to_u64()) }
+    if b >= 'a' && b <= 'z' { return .Some((b - 'a' + 26u8).to_u64()) }
+    if b >= '0' && b <= '9' { return .Some((b - '0' + 52u8).to_u64()) }
+    if b == '-' { return .Some(62u64) }
+    if b == '_' { return .Some(63u64) }
+    .None
+}
+
+/// Decodes unpadded or padded RFC 4648 base64url bytes; `.None` on invalid input.
+pub fn b64u_decode(text: str) -> Option<Vec<u8>> {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '=' {
+        end -= 1
+    }
+    let rem = end % 4
+    if rem == 1 { return .None }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < end {
+        let .Some(v0) = b64u_val(text.byte(i)) else { return .None }
+        let .Some(v1) = b64u_val(text.byte(i + 1)) else { return .None }
+        out.push(((v0 << 2) | (v1 >> 4)).to_u8())
+        if i + 2 < end {
+            let .Some(v2) = b64u_val(text.byte(i + 2)) else { return .None }
+            out.push((((v1 & 15) << 4) | (v2 >> 2)).to_u8())
+            if i + 3 < end {
+                let .Some(v3) = b64u_val(text.byte(i + 3)) else { return .None }
+                out.push((((v2 & 3) << 6) | v3).to_u8())
+            }
+        }
+        i += 4
+    }
+    .Some(out)
+}
+
+/// Mints a cryptographically random token with `prefix` and `byte_len` bytes of entropy.
+/// Fails closed if the OS RNG is unavailable.
+pub fn mint_token(prefix: str, byte_len: u64) -> str needs { std.sys.Random } fails { AuthError } {
+    let raw = match try std.sys.Random.bytes(byte_len) {
+        .Ok(raw) => raw,
+        .Err(_) => fail AuthError.internal("System random number generator is unavailable."),
+    }
+    "${prefix}${b64u_encode(raw)}"
+}
+
+/// Mints a short opaque ID with the given prefix (e.g. `"usr_"`, `"ses_"`).
+pub fn mint_id(prefix: str) -> str needs { std.sys.Random } fails { AuthError } {
+    mint_token(prefix, 16)?
+}
+
+/// Current wall-clock time in milliseconds since the Unix epoch.
+pub fn now_ms() -> u64 needs { std.sys.Clock } {
+    std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000
+}
+
+/// RFC 7636 S256 PKCE challenge for a verifier.
+pub fn pkce_challenge(verifier: str) -> str {
+    b64u_encode(std.crypto.sha256(std.bytes.of_str(verifier).view_of()))
+}
+
+/// Constant-time verification of an S256 PKCE verifier against a stored challenge.
+pub fn pkce_verify(verifier: str, challenge: str) -> bool {
+    constant_time_eq(pkce_challenge(verifier), challenge)
+}
+
+/// Middle payload segment of a compact JWS (`header.payload.signature`), base64url-decoded.
+pub fn decode_jwt_payload(token: str) -> Option<str> {
+    let first = 0u64
+    let second = 0u64
+    let dots: u64 = 0
+    let i: u64 = 0
+    while i < token.len() {
+        if token.byte(i) == '.' {
+            dots += 1
+            if dots == 1 { first = i }
+            if dots == 2 { second = i }
+        }
+        i += 1
+    }
+    if dots != 2 || second <= first + 1 { return .None }
+    let .Some(raw) = b64u_decode(token[first + 1..second]) else { return .None }
+    .Some(std.text.from_utf8_lossy(raw))
+}
+
+/// Reads a string field from a flat JSON object.
+pub fn json_string_field(json_text: str, key: str) -> Option<str> {
+    let .Some(doc) = (try std.json.decode<std.json.Value>(json_text)).ok() else { return .None }
+    let .Some(field) = (try doc.get(key)).ok() else { return .None }
+    std.json.Value.as_str(field)
+}

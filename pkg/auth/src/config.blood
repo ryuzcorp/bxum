@@ -1,0 +1,57 @@
+/// Configuration for `bxum.auth` sessions, cookies, passkeys, Email OTP, and OAuth.
+namespace bxum.auth
+
+pub const DEFAULT_SESSION_TTL_MS: u64 = 86_400_000
+pub const DEFAULT_CLI_SESSION_TTL_MS: u64 = 2_592_000_000
+pub const DEFAULT_OTP_TTL_MS: u64 = 600_000
+pub const DEFAULT_OTP_MAX_ATTEMPTS: u64 = 5
+pub const DEFAULT_GRANT_TTL_MS: u64 = 600_000
+pub const DEFAULT_WEBAUTHN_TTL_MS: u64 = 300_000
+pub const DEFAULT_OAUTH_STATE_TTL_MS: u64 = 600_000
+pub const DEFAULT_AUTH_CODE_TTL_MS: u64 = 600_000
+pub const DEFAULT_COOKIE_NAME: str = "bxum_session"
+pub const DEFAULT_TOKEN_PREFIX: str = "ba_"
+
+/// Settings shared across `bxum.auth` helpers and [[layer]].
+pub struct Config {
+    pub cookie_name: str = DEFAULT_COOKIE_NAME,
+    pub cookie_secret: Vec<u8> = [],
+    pub secure_cookies: bool = true,
+    pub token_prefix: str = DEFAULT_TOKEN_PREFIX,
+    pub session_ttl_ms: u64 = DEFAULT_SESSION_TTL_MS,
+    pub cli_session_ttl_ms: u64 = DEFAULT_CLI_SESSION_TTL_MS,
+    pub rp_id: str = "localhost",
+    pub rp_name: str = "bxum app",
+    pub origin: str = "http://localhost:3000",
+    pub require_uv: bool = false,
+    pub otp_ttl_ms: u64 = DEFAULT_OTP_TTL_MS,
+    pub otp_max_attempts: u64 = DEFAULT_OTP_MAX_ATTEMPTS,
+    pub grant_ttl_ms: u64 = DEFAULT_GRANT_TTL_MS,
+    pub webauthn_ttl_ms: u64 = DEFAULT_WEBAUTHN_TTL_MS,
+    pub oauth_state_ttl_ms: u64 = DEFAULT_OAUTH_STATE_TTL_MS,
+    pub auth_code_ttl_ms: u64 = DEFAULT_AUTH_CODE_TTL_MS,
+    pub allow_email_otp_signin: bool = false,
+}
+
+/// Builds a config for `origin` (sets `secure_cookies` when `origin` is HTTPS).
+pub fn Config.for_origin(origin: str, rp_id: str, cookie_secret: Vec<u8>) -> Config {
+    let secure = origin.starts_with("https://") || origin.starts_with("HTTPS://")
+    Config {
+        origin: origin.clone(),
+        rp_id: rp_id.clone(),
+        cookie_secret: cookie_secret.clone(),
+        secure_cookies: secure,
+        ..Config {}
+    }
+}
+
+/// Derives the `bxum.extra.CookieKey` for encrypting session cookies.
+pub fn Config.cookie_key(c: Config) -> bxum.extra.CookieKey fails { AuthError } {
+    if c.cookie_secret.len() < bxum.extra.COOKIE_KEY_MIN_LEN {
+        fail AuthError.internal("Cookie secret must be at least 64 bytes.")
+    }
+    match try bxum.extra.CookieKey.from_bytes(c.cookie_secret.view_of()) {
+        .Ok(key) => key,
+        .Err(_) => fail AuthError.internal("Session cookie key derivation failed."),
+    }
+}

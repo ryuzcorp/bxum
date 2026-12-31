@@ -1,0 +1,117 @@
+/// Session creation, verification, revocation, Bearer extraction, and encrypted cookies.
+namespace bxum.auth
+
+/// Result of minting a new session: plaintext token (returned once to caller),
+/// persisted [[Session]] row (carrying only the SHA-256 hash), and [[User]].
+pub struct IssuedSession {
+    pub token: str,
+    pub session: Session,
+    pub user: User,
+}
+
+/// Mints a fresh CSPRNG session token, stores only its SHA-256 hash via [[Adapter]],
+/// and returns the plaintext token for cookie or `Authorization: Bearer` delivery.
+pub fn issue_session(
+    config: Config,
+    user: User,
+    mfa_verified: bool,
+    ip_address: str,
+    user_agent: str,
+    ttl_ms: u64,
+    at_ms: u64,
+) -> IssuedSession needs { Adapter, std.sys.Random } fails { AuthError } {
+    let token = mint_token(config.token_prefix.clone(), 32)?
+    let id = mint_id("ses_")?
+    let rec = Session {
+        id,
+        userId: user.id.clone(),
+        tokenHash: sha256_hex(token.clone()),
+        expiresAtMs: at_ms + ttl_ms,
+        ipAddress: ip_address.clone(),
+        userAgent: user_agent.clone(),
+        mfaVerified: mfa_verified,
+        revokedAtMs: .None,
+        createdAtMs: at_ms,
+        updatedAtMs: at_ms,
+    }
+    let stored = Adapter.create_session(rec)?
+    IssuedSession { token, session: stored, user: user.clone() }
+}
+
+/// Verifies a plaintext bearer/cookie token against [[Adapter]] at `at_ms`.
+/// Fails with `invalid_token` (HTTP 401) if unknown, revoked, or expired.
+pub fn verify_session_token(token: str, at_ms: u64) -> (User, Session) needs { Adapter } fails { AuthError } {
+    if token.trim().is_empty() {
+        fail AuthError.invalid_token("Missing session token.")
+    }
+    let .Some(session) = Adapter.find_session_by_token_hash(sha256_hex(token.trim()))? else {
+        fail AuthError.invalid_token("Session is invalid or expired.")
+    }
+    if !session.is_active(at_ms) {
+        fail AuthError.invalid_token("Session is invalid or expired.")
+    }
+    let .Some(user) = Adapter.find_user_by_id(session.userId.clone())? else {
+        fail AuthError.invalid_token("Session user no longer exists.")
+    }
+    (user, session)
+}
+
+/// Revokes a single session by its plaintext token.
+pub fn revoke_session_token(token: str, at_ms: u64) needs { Adapter } fails { AuthError } {
+    if token.trim().is_empty() { return }
+    Adapter.revoke_session_by_token_hash(sha256_hex(token.trim()), at_ms)?
+}
+
+/// Revokes every active session belonging to `user_id`.
+pub fn revoke_all_user_sessions(user_id: str, at_ms: u64) -> u64 needs { Adapter } fails { AuthError } {
+    Adapter.revoke_user_sessions(user_id, at_ms)?
+}
+
+/// Extracts a bearer token from an `Authorization` header (RFC 6750).
+/// When `required_prefix` is non-empty, tokens without that prefix are ignored.
+pub fn extract_bearer_token(headers: bxum.HeaderMap, required_prefix: str) -> Option<str> {
+    let .Some(raw) = headers.get("authorization") else { return .None }
+    let v = raw.trim()
+    if v.len() <= 7 || !v.starts_with("Bearer ") { return .None }
+    let start = 7u64
+    while start < v.len() && v.byte(start) == ' ' { start += 1 }
+    let end = v.len()
+    while end > start && v.byte(end - 1) == ' ' { end -= 1 }
+    if end <= start { return .None }
+    let token = ""
+    token.push(v[start..end])
+    if !required_prefix.is_empty() && !token.starts_with(required_prefix) {
+        return .None
+    }
+    .Some(token)
+}
+
+/// Builds a `bxum.extra.PrivateCookieJar` setting the encrypted `HttpOnly; SameSite=Lax`
+/// session cookie for browser clients.
+pub fn session_cookie_jar(config: Config, token: str) -> bxum.extra.PrivateCookieJar needs { std.sys.Random } fails { AuthError } {
+    let key = config.cookie_key()?
+    let jar = bxum.extra.PrivateCookieJar.from_headers(bxum.HeaderMap.new(), key)
+    let cookie = bxum.extra.Cookie.new(config.cookie_name.clone(), token)
+        .with_path("/")
+        .with_http_only(true)
+        .with_secure(config.secure_cookies)
+        .with_same_site(.Lax)
+    match try jar.add(cookie) {
+        .Ok(_) => {},
+        .Err(_) => fail AuthError.internal("Failed to encrypt session cookie."),
+    }
+    jar
+}
+
+/// Builds a `bxum.extra.PrivateCookieJar` that removes the session cookie.
+pub fn cleared_session_cookie_jar(config: Config, headers: bxum.HeaderMap) -> bxum.extra.PrivateCookieJar fails { AuthError } {
+    let key = config.cookie_key()?
+    let jar = bxum.extra.PrivateCookieJar.from_headers(headers, key)
+    let cookie = bxum.extra.Cookie.new(config.cookie_name.clone(), "")
+        .with_path("/")
+        .with_http_only(true)
+        .with_secure(config.secure_cookies)
+        .with_same_site(.Lax)
+    jar.remove(cookie)
+    jar
+}
