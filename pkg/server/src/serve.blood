@@ -89,6 +89,12 @@ pub fn Listener.port(l: Listener) -> u16 needs { std.sys.Net } fails { ServeErro
     match try std.sys.Net.local_port(l.fd) { .Ok(port) => port, .Err(error) => fail .Io { error } }
 }
 
+/// The socket, for another server to accept from. Whoever gets it closes it.
+pub fn Listener.into_fd(move l: Listener) -> std.os.Fd {
+    let Listener { fd } = move l
+    fd
+}
+
 pub fn Listener.close(move l: Listener) needs { std.sys.Net } {
     let Listener { fd } = move l
     std.sys.Net.close_quiet(move fd)

@@ -1,0 +1,401 @@
+/// One connection as a Cardio wait: it reads requests, runs their routes, and steps the handler of a
+/// route that waits. `H` holds any of the app's async handlers.
+namespace bxum.async
+
+/// Where a route leaves the handler that will answer.
+pub linear struct Later<H> { priv started: Vec<H> }
+
+/// Leaves the answer to `handler`, an `async fn` of the app. What this returns is a stand-in: headers
+/// that middleware sets on it are added to the answer, and its status and body are not used.
+pub fn Later.start<H: std.Storable + ?Discard>(mut l: Later<H>, move handler: H) -> bxum.Response {
+    l.started.push_linear(move handler)
+    bxum.Response {}
+}
+
+/// What the connections of a server share.
+priv struct Hub {
+    config: bxum.server.ServeConfig,
+    limits: bxum.server.HeadLimits,
+    table: bxum.RouteTable,
+    open: std.sync.Atomic<u64>,
+    /// Requests that were read and not answered yet.
+    busy: std.sync.Atomic<u64>,
+    is_over: std.sync.Atomic<bool>,
+    /// Why the server could not start to accept.
+    failure: std.sync.Mutex<Option<std.sys.IoError>>,
+}
+
+priv linear struct Http<H> { c: cardio.Conn, m: Meta, s: Stage<H> }
+
+/// What a connection keeps from one wait to the next.
+priv struct Meta {
+    inbox: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// Where the search for the end of a head goes on.
+    scanned: u64 = 0,
+    /// When the head has to be there, once its first byte is.
+    head_by: Option<u64> = .None,
+    /// The request whose body is still arriving.
+    arriving: Option<Arriving> = .None,
+    version: bxum.Version = bxum.Version.Http11,
+    is_head: bool = false,
+    /// What middleware set on the stand-in for the answer that a handler is still working on.
+    headers: bxum.HeaderMap = bxum.HeaderMap.new(),
+    is_busy: bool = false,
+    after: After = After.Next,
+}
+
+priv struct Arriving { head: bxum.server.ParsedHead, route: bxum.RouteMatch, chunks: bxum.ChunkDecoder, data: std.bytes.Bytes }
+
+/// What a connection does once its answer is sent. `Linger` reads what the client still sends for a
+/// while: closing at once could lose the answer.
+@derive(Copy)
+priv enum After { Next, Close, Linger }
+
+priv enum Stage<H> {
+    Read { w: cardio.Timeout<cardio.Read> },
+    Handle { h: H },
+    Write { w: cardio.Timeout<cardio.Write>, rest: Vec<u8>, at: u64 },
+    Linger { w: cardio.Timeout<cardio.Read>, left: u64 },
+}
+
+/// What to do with the bytes that came so far.
+priv enum Asked<H> {
+    More,
+    Continue,
+    Now { res: bxum.Response },
+    Wait { h: H },
+}
+
+priv const READ_BYTES: u64 = 16_384
+/// A body goes out in pieces of this size, so that `write_timeout` is about a peer that stands still.
+priv const WRITE_BYTES: u64 = 65_536
+priv const LINGER_BYTES: u64 = 1_048_576
+priv const LINGER_NS: i64 = 2_000_000_000
+
+priv fn ns_of(d: std.time.Duration) -> u64 { std.num.max(d.ns, 0).to_u64() }
+
+priv fn open_http<H: std.Storable + ?Discard>(move c: cardio.Conn, hub: Hub) -> Http<H> needs { std.sys.Clock } {
+    let m = Meta {}
+    let s = read_more<H>(c, mut m, hub)
+    Http<H> { c: move c, m, s: move s }
+}
+
+priv fn read_more<H: std.Storable + ?Discard>(c: cardio.Conn, mut m: Meta, hub: Hub) -> Stage<H> needs { std.sys.Clock } {
+    let wait = if m.arriving is .Some {
+        hub.config.body_timeout
+    } else if m.inbox.is_empty() {
+        hub.config.keep_alive
+    } else {
+        let now = std.sys.Clock.now()
+        let by = m.head_by ?? now.saturating_add(ns_of(hub.config.head_timeout))
+        m.head_by = .Some(by)
+        std.time.nanos(by.saturating_sub(now))
+    }
+    .Read { w: cardio.timeout(wait, cardio.read(c, std.mem.replace(mut m.inbox, std.bytes.Bytes.new()), READ_BYTES)) }
+}
+
+/// Answers a request that cannot be served, and closes.
+priv fn refuse<H: std.Storable + ?Discard>(mut m: Meta, status: bxum.StatusCode, reason: str) -> Asked<H> {
+    m.after = .Linger
+    .Now { res: bxum.IntoResponse.into_response((status, reason.clone())) }
+}
+
+/// Reads the next request in the inbox and runs its route, once all of it is there.
+priv fn next_request<H: std.Storable + ?Discard>(
+    mut m: Meta,
+    hub: Hub,
+    stop: bxum.server.Stop,
+    app: (mut bxum.Router, mut Later<H>) -> () from {},
+) -> Asked<H> {
+    if std.mem.replace(mut m.arriving, .None) is .Some(a) { return next_piece(mut m, move a, hub, stop, app) }
+    let (start, end) = match try bxum.server.find_head_end(m.inbox.view_of(), m.scanned, hub.limits) {
+        .Ok(.Found { start, end }) => (start, end),
+        .Ok(.More { from }) => {
+            m.scanned = from
+            return .More
+        },
+        .Err(e) => return refuse(mut m, e.status, e.reason),
+    }
+    let head = match try bxum.server.parse_head(m.inbox.view_of()[start..end], hub.limits) {
+        .Ok(h) => h,
+        .Err(e) => return refuse(mut m, e.status, e.reason),
+    }
+    m.inbox.consume(end)
+    m.scanned = 0
+    m.head_by = .None
+    m.version = head.version
+    m.is_head = head.method is .Head
+    let route = hub.table.find(head.method, head.uri.path)
+    if !(route.kind is .Plain) { return refuse(mut m, .NotImplemented, "bxum.async does not serve this kind of route") }
+    let limit = route.body_limit
+    match head.framing {
+        .Empty => return run_route(mut m, move head, move route, .Ready { bytes: [] }, false, stop, app),
+        .Length { len } => if len > limit { return run_route(mut m, move head, move route, .TooLarge { limit }, true, stop, app) },
+        .Chunked | .UntilEnd => {},
+    }
+    let says_continue = head.expect_continue && m.inbox.is_empty()
+    let a = Arriving { head, route, chunks: bxum.ChunkDecoder.new(), data: std.bytes.Bytes.new() }
+    if says_continue {
+        m.arriving = .Some(a)
+        return .Continue
+    }
+    next_piece(mut m, move a, hub, stop, app)
+}
+
+/// Goes on with a body, of which more may have come.
+priv fn next_piece<H: std.Storable + ?Discard>(
+    mut m: Meta,
+    move a: Arriving,
+    hub: Hub,
+    stop: bxum.server.Stop,
+    app: (mut bxum.Router, mut Later<H>) -> () from {},
+) -> Asked<H> {
+    let limit = a.route.body_limit
+    if a.head.framing is .Length { len } {
+        if m.inbox.len() < len {
+            m.arriving = .Some(a)
+            return .More
+        }
+        let bytes = m.inbox.view_of()[0..len].to_vec()
+        m.inbox.consume(len)
+        let Arriving { head, route, .. } = move a
+        return run_route(mut m, move head, move route, .Ready { bytes }, false, stop, app)
+    }
+    let Arriving { head, route, chunks, data } = move a
+    match try chunks.feed(m.inbox.view_of(), mut data, limit) {
+        .Ok(used) => {
+            m.inbox.consume(used)
+            if !chunks.is_done() {
+                m.arriving = .Some(Arriving { head, route, chunks, data })
+                return .More
+            }
+            run_route(mut m, move head, move route, .Ready { bytes: data.into_vec() }, false, stop, app)
+        },
+        .Err(.TooLarge) => run_route(mut m, move head, move route, .TooLarge { limit }, true, stop, app),
+        .Err(.Malformed) => refuse(mut m, .BadRequest, "malformed chunked body"),
+    }
+}
+
+priv fn run_route<H: std.Storable + ?Discard>(
+    mut m: Meta,
+    move head: bxum.server.ParsedHead,
+    move route: bxum.RouteMatch,
+    move body: bxum.RequestBody,
+    is_unread: bool,
+    stop: bxum.server.Stop,
+    app: (mut bxum.Router, mut Later<H>) -> () from {},
+) -> Asked<H> {
+    let bxum.server.ParsedHead { method, uri, version, headers, keep_alive, .. } = move head
+    m.after = if is_unread { .Linger } else if keep_alive && !stop.is_set() { .Next } else { .Close }
+    let req = bxum.Request.from_parts(method, move uri, version, move headers, move body)
+    let later = Later<H> { started: Vec.new_linear<H>() }
+    let res = route.run(mut req, { mut r => app(mut r, mut later) })
+    match move take_started(move later) {
+        .Some(h) => {
+            m.headers = res.headers
+            .Wait { h: move h }
+        },
+        .None => .Now { res },
+    }
+}
+
+/// The handler a route started. A route runs one closure, and that starts one handler at most.
+priv fn take_started<H: ?Discard>(move later: Later<H>) -> Option<H> {
+    let Later { started } = move later
+    let got = try started.pop_linear()
+    Vec.drain_with(move started) { move h => started_twice(move h) }
+    match move got { .Ok(h) => .Some(move h), .Err(_) => .None }
+}
+
+/// Traps, with its name in the message.
+priv fn started_twice<H: ?Discard>(move h: H) {
+    assert false
+    started_twice(move h)
+}
+
+/// Starts sending an answer.
+priv fn send<H: std.Storable + ?Discard>(c: cardio.Conn, mut m: Meta, hub: Hub, move res: bxum.Response) -> Stage<H> needs { std.sys.Clock } {
+    let res = if res.headers.is_refused() {
+        bxum.Response.new(.InternalServerError)
+    } else if res.body is .File | .Stream {
+        // Both would hold the thread that all connections of this worker share.
+        bxum.IntoResponse.into_response((bxum.StatusCode.NotImplemented, "bxum.async sends neither files nor streams"))
+    } else {
+        res
+    }
+    if m.after is .Next && says_close(res.headers) { m.after = .Close }
+    let bxum.Response { status, headers, body, .. } = move res
+    let bytes: Vec<u8> = match move body { .Bytes { bytes } => bytes, _ => [] }
+    let framing = if bxum.server.is_bodyless(status) {
+        bytes = []
+        bxum.server.ResponseFraming.NoBody { length: .None }
+    } else if m.is_head {
+        // A HEAD route may say how long the body of its GET is.
+        let length = if bytes.is_empty() { (try { std.text.parse_u64(headers.get("content-length") ?? "")? }).ok() } else { Option.Some(bytes.len()) }
+        bytes = []
+        bxum.server.ResponseFraming.NoBody { length }
+    } else {
+        bxum.server.ResponseFraming.Length { len: bytes.len() }
+    }
+    let date = "date: ${bxum.format_http_date(std.sys.Clock.wall())}\r\n"
+    let out = std.bytes.Bytes.new()
+    bxum.server.write_head(mut out, m.version, status, headers, framing, !(m.after is .Next), date)
+    let at = std.num.min(bytes.len(), WRITE_BYTES)
+    out.push_bytes(bytes[0..at])
+    .Write { w: cardio.timeout(hub.config.write_timeout, cardio.write(c, move out)), rest: bytes, at }
+}
+
+priv fn says_close(headers: bxum.HeaderMap) -> bool {
+    let v = (headers.get("connection") ?? "").to_owned()
+    for one in v.split(",") { if std.text.eq_ignore_ascii_case(one.trim(), "close") { return true } }
+    false
+}
+
+/// Adds what middleware set on the stand-in of [[Later.start]] to the answer. What the handler set wins.
+priv fn add_headers(mut res: bxum.Response, headers: bxum.HeaderMap) {
+    let own = res.headers.clone()
+    for f in headers.fields() { if f.name == "set-cookie" || f.name == "vary" || !own.contains(f.name) { res.headers.append(f.name, f.value) } }
+}
+
+priv fn set_busy(mut m: Meta, hub: Hub, is_busy: bool) {
+    if m.is_busy == is_busy { return }
+    m.is_busy = is_busy
+    if is_busy { let _ = hub.busy.fetch_add(1, .AcqRel) } else { let _ = hub.busy.fetch_sub(1, .AcqRel) }
+}
+
+/// What comes after the bytes that are there.
+priv fn go_on<H: std.Storable + ?Discard>(
+    c: cardio.Conn,
+    mut m: Meta,
+    hub: Hub,
+    stop: bxum.server.Stop,
+    app: (mut bxum.Router, mut Later<H>) -> () from {},
+) -> Moved<H> needs { std.sys.Clock } {
+    let asked = next_request<H>(mut m, hub, stop, app)
+    set_busy(mut m, hub, !(asked is .More) || m.arriving is .Some)
+    match move asked {
+        .More => if stop.is_set() && !m.is_busy { .Over } else { .Next { s: read_more<H>(c, mut m, hub) } },
+        .Continue => {
+            let out = std.bytes.Bytes.new()
+            out.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+            m.after = .Next
+            .Next { s: .Write { w: cardio.timeout(hub.config.write_timeout, cardio.write(c, move out)), rest: [], at: 0 } }
+        },
+        .Now { res } => .Next { s: send<H>(c, mut m, hub, move res) },
+        .Wait { h } => .Next { s: .Handle { h: move h } },
+    }
+}
+
+priv fn linger<H: std.Storable + ?Discard>(c: cardio.Conn, left: u64) -> Stage<H> {
+    .Linger { w: cardio.timeout(std.time.Duration { ns: LINGER_NS }, cardio.read(c, std.bytes.Bytes.new(), READ_BYTES)), left }
+}
+
+/// Runs a connection until it must wait, or is over.
+priv fn step_http<H: std.Storable + ?Discard, S: std.Storable + ?Discard, R: std.Storable>(
+    move x: Http<H>,
+    mut cx: cardio.Cx<S, R>,
+    hub: Hub,
+    stop: bxum.server.Stop,
+    app: (mut bxum.Router, mut Later<H>) -> () from {},
+    step: (move H, mut cardio.Cx<S, R>) -> cardio.Step<H, bxum.Response> from {},
+) -> cardio.Step<Http<H>, ()> needs { std.sys.Net, std.sys.Clock } {
+    let Http { c, m, s } = move x
+    let now = move s
+    loop {
+        match move step_stage(move now, c, mut m, mut cx, hub, stop, app, step) {
+            .Wait { s } => return .Wait(Http<H> { c: move c, m, s: move s }),
+            .Next { s } => { now = move s },
+            .Over => {
+                set_busy(mut m, hub, false)
+                c.close(mut cx)
+                return .Done(())
+            },
+        }
+    }
+}
+
+/// Where a connection is after one step.
+priv enum Moved<H> { Wait { s: Stage<H> }, Next { s: Stage<H> }, Over }
+
+priv fn step_stage<H: std.Storable + ?Discard, S: std.Storable + ?Discard, R: std.Storable>(
+    move s: Stage<H>,
+    c: cardio.Conn,
+    mut m: Meta,
+    mut cx: cardio.Cx<S, R>,
+    hub: Hub,
+    stop: bxum.server.Stop,
+    app: (mut bxum.Router, mut Later<H>) -> () from {},
+    step: (move H, mut cardio.Cx<S, R>) -> cardio.Step<H, bxum.Response> from {},
+) -> Moved<H> needs { std.sys.Net, std.sys.Clock } {
+    match move s {
+        .Read { w } => {
+            let got: Option<cardio.Step<cardio.Timeout<cardio.Read>, cardio.Got>> = try cardio.timeout_step(move w, mut cx, cardio.read_step<S, R>, cardio.read_cancel<S, R>)
+            match move got {
+                .Some(.Wait(w)) => .Wait { s: .Read { w: move w } },
+                .Some(.Done(got)) => {
+                    m.inbox = got.buf
+                    if got.n == 0 { .Over } else { go_on<H>(c, mut m, hub, stop, app) }
+                },
+                // The time is up, or the connection broke: then this answer goes nowhere.
+                .None => if m.arriving is .Some || m.head_by is .Some {
+                    m.after = .Linger
+                    .Next { s: send<H>(c, mut m, hub, bxum.Response.new(.RequestTimeout)) }
+                } else {
+                    .Over
+                },
+            }
+        },
+        .Handle { h } => match move step(move h, mut cx) {
+            .Wait(h) => .Wait { s: .Handle { h: move h } },
+            .Done(res) => {
+                add_headers(mut res, std.mem.replace(mut m.headers, bxum.HeaderMap.new()))
+                .Next { s: send<H>(c, mut m, hub, move res) }
+            },
+        },
+        .Write { w, rest, at } => {
+            let sent: Option<cardio.Step<cardio.Timeout<cardio.Write>, std.bytes.Bytes>> = try cardio.timeout_step(move w, mut cx, cardio.write_step<S, R>, cardio.write_cancel<S, R>)
+            match move sent {
+                .Some(.Wait(w)) => .Wait { s: .Write { w: move w, rest, at } },
+                .Some(.Done(out)) => {
+                    if at < rest.len() {
+                        let end = std.num.min(rest.len(), at + WRITE_BYTES)
+                        out.clear()
+                        out.push_bytes(rest[at..end])
+                        return .Next { s: .Write { w: cardio.timeout(hub.config.write_timeout, cardio.write(c, move out)), rest, at: end } }
+                    }
+                    match m.after {
+                        .Next => go_on<H>(c, mut m, hub, stop, app),
+                        .Close => .Over,
+                        .Linger => {
+                            set_busy(mut m, hub, false)
+                            if (try c.shutdown_write(cx)) is .Ok(_) { .Next { s: linger<H>(c, LINGER_BYTES) } } else { .Over }
+                        },
+                    }
+                },
+                .None => .Over,
+            }
+        },
+        .Linger { w, left } => {
+            let got: Option<cardio.Step<cardio.Timeout<cardio.Read>, cardio.Got>> = try cardio.timeout_step(move w, mut cx, cardio.read_step<S, R>, cardio.read_cancel<S, R>)
+            match move got {
+                .Some(.Wait(w)) => .Wait { s: .Linger { w: move w, left } },
+                .Some(.Done(got)) => if got.n == 0 || got.n >= left { .Over } else { .Next { s: linger<H>(c, left - got.n) } },
+                .None => .Over,
+            }
+        },
+    }
+}
+
+priv fn cancel_http<H: std.Storable + ?Discard, S: std.Storable + ?Discard, R: std.Storable>(
+    move x: Http<H>,
+    mut cx: cardio.Cx<S, R>,
+    cancel: (move H, mut cardio.Cx<S, R>) -> (),
+) needs { std.sys.Net } {
+    let Http { c, s, .. } = move x
+    match move s {
+        .Read { w } | .Linger { w, .. } => cardio.timeout_cancel(move w, mut cx, cardio.read_cancel<S, R>),
+        .Handle { h } => cancel(move h, mut cx),
+        .Write { w, .. } => cardio.timeout_cancel(move w, mut cx, cardio.write_cancel<S, R>),
+    }
+    c.close(mut cx)
+}

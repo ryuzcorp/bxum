@@ -9,35 +9,35 @@ namespace bxum.server
 
 /// Limits on a request head.
 @derive(Copy, Eq, Show)
-priv struct HeadLimits {
+pub struct HeadLimits {
     /// The request line and every field, with their line ends: past it, 431.
-    max_bytes: u64 = 16_384,
+    pub max_bytes: u64 = 16_384,
     /// The request target: past it, 414.
-    max_target: u64 = 8_192,
+    pub max_target: u64 = 8_192,
     /// The number of fields: past it, 431.
-    max_headers: u64 = 100,
+    pub max_headers: u64 = 100,
 }
 
 /// Why a request was refused: the status of the answer, sent before the connection closes.
 @derive(Eq, Show)
-priv struct HeadError { status: bxum.StatusCode, reason: str }
+pub struct HeadError { pub status: bxum.StatusCode, pub reason: str }
 
 priv fn bad_request(reason: str) -> HeadError { HeadError { status: .BadRequest, reason: reason.clone() } }
 
 /// A request head that parsed, and what it says about the connection.
-priv struct ParsedHead {
-    method: bxum.Method,
-    uri: bxum.Uri,
-    version: bxum.Version,
-    headers: bxum.HeaderMap,
-    framing: bxum.BodyFraming,
-    keep_alive: bool,
-    expect_continue: bool,
+pub struct ParsedHead {
+    pub method: bxum.Method,
+    pub uri: bxum.Uri,
+    pub version: bxum.Version,
+    pub headers: bxum.HeaderMap,
+    pub framing: bxum.BodyFraming,
+    pub keep_alive: bool,
+    pub expect_continue: bool,
 }
 
 /// Where the scan for the end of a head stands.
 @derive(Copy, Eq, Show)
-priv enum HeadEnd {
+pub enum HeadEnd {
     /// Not there yet: scan again from `from` once more bytes came.
     More { from: u64 },
     /// The head is `buf[start..end]`; `start` skips empty lines before the request line.
@@ -53,7 +53,7 @@ priv fn blank_prefix(buf: [u8]) -> u64 {
 
 /// Scans `buf` from `from` for the empty line that ends a head. Fails on a bare CR or LF, and on
 /// a head that grew past `limits` without ending.
-priv fn find_head_end(buf: [u8], from: u64, limits: HeadLimits) -> HeadEnd fails { HeadError } {
+pub fn find_head_end(buf: [u8], from: u64, limits: HeadLimits) -> HeadEnd fails { HeadError } {
     let start = blank_prefix(buf)
     let at = std.num.max(from, start)
     while true {
@@ -185,7 +185,7 @@ priv fn field_name(name: [u8]) -> Option<str> {
 }
 
 /// Parses a whole head, `buf[start..end]` of [[find_head_end]].
-priv fn parse_head(head: [u8], limits: HeadLimits) -> ParsedHead fails { HeadError } {
+pub fn parse_head(head: [u8], limits: HeadLimits) -> ParsedHead fails { HeadError } {
     let line_end = std.bytes.find_byte(head, 0, head.len(), '\n')
     if line_end == 0 || line_end == head.len() || head[line_end - 1] != '\r' { fail bad_request("malformed request line") }
     let (method, target, version) = parse_request_line(head[0..line_end - 1], limits)?
@@ -280,7 +280,7 @@ priv fn parse_head(head: [u8], limits: HeadLimits) -> ParsedHead fails { HeadErr
 
 /// How a response body goes on the wire.
 @derive(Copy, Eq, Show)
-priv enum ResponseFraming {
+pub enum ResponseFraming {
     /// No body: HEAD's answer keeps the length the body would have had.
     NoBody { length: Option<u64> },
     Length { len: u64 },
@@ -292,14 +292,14 @@ priv enum ResponseFraming {
 }
 
 /// Whether a response with `status` never has a body (RFC 9110 section 6.4.1).
-priv fn is_bodyless(status: bxum.StatusCode) -> bool {
+pub fn is_bodyless(status: bxum.StatusCode) -> bool {
     let n = status.as_u16()
     n < 200 || n == 204 || n == 304
 }
 
 /// Writes a response head into `out`: the status line, the fields of `headers` except those that
 /// frame the message, which come from `framing`, `close` and `date_line`.
-priv fn write_head(
+pub fn write_head(
     mut out: std.bytes.Bytes,
     version: bxum.Version,
     status: bxum.StatusCode,

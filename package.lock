@@ -1,6 +1,15 @@
 Lock {
   deps: [
     LockedDep {
+      name: "cardio"
+      url: "https://github.com/juanpalopez/cardio.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "115aee62266815d4c768c21127d2cfc0c5bc9fc8"
+      hash: "blake3:829dfab6fd9a38d39a871f9eaf4490cf1541cb6b0a0c2eaa38b5c0942a41093f"
+      caps: [.Clock, .Net, .Scheduler]
+    }
+    LockedDep {
       name: "html"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

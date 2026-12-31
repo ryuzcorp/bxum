@@ -1,0 +1,13 @@
+/// `bxum.async`: routes that wait without holding a worker, on Cardio.
+Package {
+    name: "bxum.async"
+    version: "0.7.0"
+    src: "src"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "bxum", caps: [.Fs, .Net, .Scheduler] }
+        Dep { name: "bxum.server", caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio] }
+        Dep { name: "cardio", source: .Git { url: "https://github.com/juanpalopez/cardio.git", tag: "v0.1.0" }, caps: [.Clock, .Net, .Scheduler] }
+    ]
+}

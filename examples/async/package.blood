@@ -1,0 +1,11 @@
+Package {
+    name: "async"
+    src: "src"
+    entry: "async.main"
+    deps: [
+        Dep { name: "bxum", caps: [.Fs, .Net, .Scheduler] }
+        Dep { name: "bxum.async", caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio] }
+        Dep { name: "bxum.server", caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio] }
+        Dep { name: "cardio", source: .Git { url: "https://github.com/juanpalopez/cardio.git", tag: "v0.1.0" }, caps: [.Clock, .Net, .Scheduler] }
+    ]
+}

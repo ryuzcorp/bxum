@@ -48,7 +48,10 @@ for dir in "$repo"/pkg/*/; do
     ffi=
     if grep -q '^    ffi:' "$dir/package.blood"; then ffi=", allow_ffi: true"; fi
     echo "Dep { name: \"$name\", source: .Git { url: \"file://$repo\", rev: \"$rev\", path: \"pkg/$(basename "$dir")\" }, $caps$ffi }"
-done | project outside "ffi: Ffi {}"
+    # What a package takes from others, the project has to name as well.
+    grep '^ *Dep { .*source: ' "$dir/package.blood" || true
+done >"$work/deps"
+project outside "ffi: Ffi {}" <"$work/deps"
 cp "$repo/tests/outside/main.blood" "$work/outside/src/"
 mkdir "$work/outside/www" && echo "a file" >"$work/outside/www/a.txt"
 run outside outside.main
@@ -64,5 +67,12 @@ upgrade() {
 }
 expect "WebSocket" "$(upgrade ws)" "101 Switching Protocols"
 expect "event WebSocket" "$(upgrade events)" "hello"
+stop
+
+# The routes that wait.
+project async "ffi: Ffi {}" <"$work/deps"
+cp "$repo/examples/async/src/main.blood" "$work/async/src/"
+run async async.main
+expect "async" "$(curl -s "$url/users/1")" "user 1 is bob"
 stop
 echo "ok: projects outside the workspace build and run with the packages at ${rev:0:7}"

@@ -1,0 +1,195 @@
+// Written by cardio_await. Edit the .ablood file instead.
+/// Routes that wait without holding a worker: `async fn` handlers, run by Cardio.
+/// axum's handlers are all like this. `cardio-await` turns this file into `main.blood`.
+///
+///     curl localhost:3000
+///     curl localhost:3000/users/1     # takes a second, as do 5000 of them at once
+///     curl localhost:3000/ask/3000    # asks the server on that port, here itself
+namespace async
+struct Db { names: Vec<str> }
+// From line 12.
+pub linear enum User {
+    B0 { kept_: UserB0 }
+    W0 { kept_: UserW0 }
+}
+pub linear struct UserB0 { db: std.sync.Shared<Db>, id: u64 }
+pub linear struct UserW0 { db: std.sync.Shared<Db>, id: u64, call_: cardio.Sleep }
+/// Stands for a slow query. The state is shared, not copied.
+fn user(id: u64, move db: std.sync.Shared<Db>) -> User { .B0 { kept_: UserB0 { db: move db, id } } }
+
+fn user_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: User, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<User, bxum.Response> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let UserB0 { db, id } = move kept_
+                let call_ = cardio.sleep(std.time.seconds(1))
+                st_ = .W0 { kept_: UserW0 { db: move db, id, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let UserW0 { db, id, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: UserW0 { db: move db, id, call_: move call_ } }) }
+                    .Done(_) => {
+                        let name = db.with({ d => d.names[id % d.names.len()].clone() })
+                        let out_: bxum.Response = bxum.IntoResponse.into_response("user $id is $name")
+                        db.release()
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn user_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: User, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 { kept_ } => { let UserB0 { db, .. } = move kept_; db.release() }
+        .W0 { kept_ } => { let UserW0 { db, call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx); db.release() }
+    }
+}
+
+// From line 20.
+pub linear enum Ask {
+    B0 { port: u16 }
+    W0 { kept_: AskW0 }
+}
+pub linear struct AskW0 { port: u16, call_: cardio.Timeout<FirstLine> }
+/// Waits for another server, for at most two seconds.
+fn ask(port: u16) -> Ask { .B0 { port } }
+
+fn ask_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Ask, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Ask, bxum.Response> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { port } => {
+                let call_ = cardio.timeout(std.time.seconds(2), first_line(port))
+                st_ = .W0 { kept_: AskW0 { port, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let AskW0 { port, call_ } = move kept_
+                let tried_: Option<cardio.Step<cardio.Timeout<FirstLine>, str>> = try cardio.timeout_step(move call_, mut cx, first_line_step<S_, R_>, first_line_cancel<S_, R_>)
+                match move cardio.maybe(move tried_) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: AskW0 { port, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        let line: str = move got_1 ?? "nobody there"
+                        let out_: bxum.Response = bxum.IntoResponse.into_response("$port says: $line")
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn ask_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Ask, mut cx: cardio.Cx<S_, R_>) needs { std.sys.Net } {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let AskW0 { call_, .. } = move kept_; cardio.timeout_cancel(move call_, mut cx, first_line_cancel<S_, R_>) }
+    }
+}
+
+// From line 25.
+pub linear enum FirstLine {
+    B0 { port: u16 }
+    W0 { call_: cardio.Connect }
+    W1 { kept_: FirstLineW1 }
+    W2 { kept_: FirstLineW2 }
+}
+pub linear struct FirstLineW1 { c: cardio.Conn, call_: cardio.Write }
+pub linear struct FirstLineW2 { c: cardio.Conn, call_: cardio.Read }
+fn first_line(port: u16) -> FirstLine { .B0 { port } }
+
+fn first_line_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: FirstLine, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<FirstLine, str> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { port } => {
+                let call_ = cardio.connect(std.sys.SocketAddr.localhost(port))
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.connect_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(c) => {
+                        errdefer c.close(mut cx)
+                        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+                        out.push_str("GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+                        let call_ = cardio.write(c, move out)
+                        st_ = .W1 { kept_: FirstLineW1 { c: move c, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let FirstLineW1 { c, call_ } = move kept_
+                errdefer c.close(mut cx)
+                match cardio.write_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: FirstLineW1 { c: move c, call_: move call_ } }) }
+                    .Done(_) => {
+                        let call_ = cardio.read(c, std.bytes.Bytes.new(), 4096)
+                        st_ = .W2 { kept_: FirstLineW2 { c: move c, call_: move call_ } }
+                    }
+                }
+            }
+            .W2 { kept_ } => {
+                let FirstLineW2 { c, call_ } = move kept_
+                errdefer c.close(mut cx)
+                match cardio.read_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: FirstLineW2 { c: move c, call_: move call_ } }) }
+                    .Done(got) => {
+                        let text = std.text.from_utf8_lossy(got.buf.view_of())
+                        let out_: str = text.split("\r\n")[0].clone()
+                        c.close(mut cx)
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn first_line_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: FirstLine, mut cx: cardio.Cx<S_, R_>) needs { std.sys.Net } {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { cardio.connect_cancel(move call_, mut cx) }
+        .W1 { kept_ } => { let FirstLineW1 { c, call_ } = move kept_; cardio.write_cancel(move call_, mut cx); c.close(mut cx) }
+        .W2 { kept_ } => { let FirstLineW2 { c, call_ } = move kept_; cardio.read_cancel(move call_, mut cx); c.close(mut cx) }
+    }
+}
+
+/// The handlers that routes may start.
+pub linear enum Handler {
+    User { w: User }
+    Ask { w: Ask }
+}
+pub fn user_handler(move w: User) -> Handler { .User { w: move w } }
+pub fn ask_handler(move w: Ask) -> Handler { .Ask { w: move w } }
+pub fn handler_step<S_: std.Storable + ?Discard, R_: std.Storable>(move p: Handler, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Handler, bxum.Response> needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    match move p {
+        .User { w } => match move user_step(move w, mut cx) { .Wait(w) => .Wait(.User { w: move w }), .Done(v) => .Done(move v) }
+        .Ask { w } => match move ask_step(move w, mut cx) { .Wait(w) => .Wait(.Ask { w: move w }), .Done(v) => .Done(move v) }
+    }
+}
+pub fn handler_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move p: Handler, mut cx: cardio.Cx<S_, R_>) needs { std.sys.Net } {
+    match move p {
+        .User { w } => user_cancel(move w, mut cx)
+        .Ask { w } => ask_cancel(move w, mut cx)
+    }
+}
+fn app(mut r: bxum.Router, mut later: bxum.async.Later<Handler>, db: std.sync.Shared<Db>) {
+    r.get0("/", { => "Hello, World!" })
+    r.get("/users/{id}", { (id: bxum.Path<u64>) -> bxum.Response => later.start(user_handler(user(id.value, db.share()))) })
+    r.get("/ask/{port}", { (port: bxum.Path<u16>) -> bxum.Response => later.start(ask_handler(ask(port.value))) })
+}
+pub fn main() needs { bxum.server.Peers } fails { bxum.server.ServeError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let db = std.sync.Shared.new<Db>(Db { names: ["ann", "bob", "cy"] })
+        defer db.release()
+        bxum.async.serve<Handler>(
+            3000,
+            { mut r, mut later => app(mut r, mut later, db) },
+            { move h, mut cx => handler_step(move h, mut cx) },
+            { move h, mut cx => handler_cancel(move h, mut cx) },
+        )?
+    }
+}

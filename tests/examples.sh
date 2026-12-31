@@ -46,6 +46,9 @@ for name in no_server unix_domain_socket; do
 done
 
 run hello_world; ask 'Hello, World!' $url; stop
+run async
+ask 'Hello, World!' $url; ask 'user 1 is bob' $url/users/1; ask '3000 says: HTTP/1.1 200 OK' $url/ask/3000
+stop
 run error_response
 ask '*500*it failed!' -i $url; ask '21' $url/half/42; ask '*500*' -i $url/half/x
 stop

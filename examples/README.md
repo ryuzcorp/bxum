@@ -7,7 +7,7 @@ blood pkg fetch     # once
 blood run todos.main
 ```
 
-They serve on port 3000. Where one needs more than Blood's standard library, it takes a package of Blood's own, such as `pg` or `html`: nothing else is downloaded.
+They serve on port 3000. Where one needs more than Blood's standard library, it takes a package of Blood's own, such as `pg` or `html`. Only `async` takes another, Cardio.
 
 ## By axum's names
 
@@ -58,7 +58,7 @@ They serve on port 3000. Where one needs more than Blood's standard library, it 
 | versioning | [versioning](versioning/src/main.blood) |
 | websockets | [websockets](websockets/src/main.blood) |
 
-[processes](processes/src/main.blood) has no counterpart: it serves from several processes on one port. Nor has [inertia](inertia/src/main.blood): pages in [ilha](inertia/ui) or [React](inertia/ui-react) on a bxum backend. Its frontend is built with npm.
+[processes](processes/src/main.blood) has no counterpart: it serves from several processes on one port. Nor has [inertia](inertia/src/main.blood): pages in [ilha](inertia/ui) or [React](inertia/ui-react) on a bxum backend. Its frontend is built with npm. In [async](async/src/main.ablood), handlers are `async fn`s that wait without holding a worker.
 
 ## Not here
 

@@ -1,6 +1,6 @@
 # bxum
 
-A web framework for [Blood](https://blood-lang.org/), and a rewrite of [axum](https://github.com/tokio-rs/axum) in it: routing, extractors, responses, middleware, WebSockets, server-sent events, and the HTTP/1.1 server underneath. It uses Blood's standard library and nothing else.
+A web framework for [Blood](https://blood-lang.org/), and a rewrite of [axum](https://github.com/tokio-rs/axum) in it: routing, extractors, responses, middleware, WebSockets, server-sent events, and the HTTP/1.1 server underneath. It uses Blood's standard library and nothing else; only the optional `bxum.async` takes one more package.
 
 [Documentation](https://bxum.bloodpkgs.org/), with a page for every type and example.
 
@@ -23,7 +23,7 @@ pub fn main() needs { bxum.server.Peers } fails { bxum.server.ServeError } {
 }
 ```
 
-In a fresh clone, `blood pkg fetch` gets the packages of Blood's own that some examples use. Then run an example with `blood run hello_world.main`. There are over forty of them, among them nearly all of axum's: see [examples](examples/README.md). Start with `todos` (a JSON API), `chat` (WebSockets and server-sent events) or `postgres`.
+In a fresh clone, `blood pkg fetch` gets the packages that some examples use. Then run an example with `blood run hello_world.main`. There are over forty of them, among them nearly all of axum's: see [examples](examples/README.md). Start with `todos` (a JSON API), `chat` (WebSockets and server-sent events) or `postgres`.
 
 Run the tests with `blood test`. `tests/examples.sh` runs the examples and asks them what their headers say to ask, `tests/outside.sh` builds projects outside this workspace that take the packages from Git, and `tests/bench.sh` puts the server under load.
 
@@ -39,6 +39,7 @@ Split much as axum's crates are. An app needs `bxum` and `bxum.server`; the othe
 | [`bxum.ws`](pkg/ws) | WebSockets, for a server and a client | `axum`'s `ws` feature |
 | [`bxum.extra`](pkg/extra) | cookies, typed headers, typed paths, `Either`, JSON lines | `axum-extra` |
 | [`bxum.layers`](pkg/layers) | CORS, tracing, compression, authorization, rate limits, static files | `tower-http` |
+| [`bxum.async`](pkg/async) | routes that wait without a worker, as `async fn`s, on [Cardio](https://github.com/juanpalopez/cardio) | `tokio` underneath |
 | [`bxum.inertia`](pkg/inertia) | pages of ilha, React, Vue or Svelte components, without an API | |
 | [`bxum.auth`](pkg/auth) | passwordless auth (passkeys, Email OTP, OAuth/OIDC) with a Better Auth–style adapter | |
 
@@ -161,6 +162,28 @@ A stream, a tunnel or a streamed upload keeps a worker for as long as it is open
 `bxum.ws.websocket` runs one function for as long as the connection lasts, which reads more simply but keeps a worker, like a stream. It suits a few connections.
 
 SIGINT and SIGTERM stop the server: running requests get 30 seconds to finish.
+
+### Routes that wait
+
+`bxum.async.serve` is another server for the same routes, for an app that spends its time waiting for other servers. A route may leave its answer to an `async fn`, which holds a few kilobytes while it waits, connection included, and no worker, so thousands may wait at once:
+
+```blood
+async fn user(id: u64) -> bxum.Response needs { std.sys.Clock } {
+    await cardio.sleep(std.time.seconds(1))
+    bxum.IntoResponse.into_response("user $id")
+}
+
+pub async enum Handler { user }
+
+fn app(mut r: bxum.Router, mut later: bxum.async.Later<Handler>) {
+    r.get0("/", { => "Hello, World!" })
+    r.get("/users/{id}", { (id: bxum.Path<u64>) -> bxum.Response => later.start(user_handler(user(id.value))) })
+}
+```
+
+Blood has no `async`. [Cardio](https://github.com/juanpalopez/cardio)'s translator `cardio-await` turns such an `.ablood` file into plain Blood beside it, which is what gets built. An app names `cardio` in its `package.blood` too, as [`examples/async`](examples/async/package.blood) does.
+
+It has the limits, timeouts and graceful stop of `ServeConfig`. It answers 501 for files, streams, tunnels and WebSockets, does not tell the client's address, and a handler that blocks holds up the other connections of its CPU: use `await` for what waits, or `bxum.server`.
 
 ### Crashes
 

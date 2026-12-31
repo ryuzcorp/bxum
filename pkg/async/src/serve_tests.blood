@@ -1,0 +1,235 @@
+namespace bxum.async
+
+/// A handler by hand, as `cardio-await` would write it: it waits, then answers.
+priv linear struct Nap { nap: cardio.Sleep, text: str }
+
+priv fn step_nap<S: std.Storable + ?Discard, R: std.Storable>(move n: Nap, mut cx: cardio.Cx<S, R>) -> cardio.Step<Nap, bxum.Response> needs { std.sys.Clock } {
+    let Nap { nap: rest, text } = move n
+    match move cardio.sleep_step(move rest, mut cx) {
+        .Wait(rest) => .Wait(Nap { nap: move rest, text }),
+        .Done(_) => .Done(bxum.IntoResponse.into_response(move text)),
+    }
+}
+
+priv fn cancel_nap<S: std.Storable + ?Discard, R: std.Storable>(move n: Nap, mut cx: cardio.Cx<S, R>) {
+    let Nap { nap: rest, .. } = move n
+    cardio.sleep_cancel(move rest, mut cx)
+}
+
+priv fn slowly(ms: i64, text: str) -> Nap { Nap { nap: cardio.sleep(std.time.millis(ms)), text: text.clone() } }
+
+priv fn served_app(mut r: bxum.Router, mut later: Later<Nap>) {
+    r.get0("/", { => "hello" })
+    r.get0("/big", { => "x".repeat(3_000_000) })
+    r.get0("/bye", { => bxum.IntoResponse.into_response("bye").with_header("connection", "close") })
+    r.get0("/file", { => bxum.Response { body: .File { path: "a", from: 0, len: 1 } } })
+    r.body_limit(10) { mut r => r.post("/small", { (body: str) -> str => body.clone() }) }
+    r.receive(bxum.MethodFilter.POST, "/pieces", { (_u: (), mut _body: bxum.BodyStream) -> str => "" })
+    r.map_response({ (mut res: bxum.Response) -> () => res.headers.append("x-layer", "1") }) { mut r =>
+        r.get("/slow/{ms}", { (ms: bxum.Path<i64>) -> bxum.Response => later.start(slowly(ms.value, "slow")) })
+        r.post("/slow", { (body: str) -> bxum.Response => later.start(slowly(1, body)) })
+    }
+}
+
+/// Serves the app while `client` runs with its port, then stops it and waits until it has.
+@inline
+priv fn with_server(config: bxum.server.ServeConfig, client: (u16, bxum.server.Stop) -> Result<(), std.sys.IoError> from {})
+    needs { bxum.server.Serving } fails { bxum.server.ServeError, std.sys.IoError } {
+    let ports = std.sync.Channel.new<u16>(1)
+    let stop = bxum.server.Stop.new()
+    let served: Result<(), bxum.server.ServeError> = .Ok(())
+    let asked: Result<(), std.sys.IoError> = .Ok(())
+    scope {
+        let server = fork { try serve_test_app(ports, config, stop) }
+        if (try ports.recv()) is .Ok(port) { asked = client(port, stop) }
+        stop.now()
+        served = server.join_ok()
+    }
+    stop.release()
+    std.sync.Channel.release(move ports)
+    asked?
+    served?
+}
+
+/// Tells its port on `ports`, then serves until `stop`.
+priv fn serve_test_app(ports: std.sync.Channel<u16>, config: bxum.server.ServeConfig, stop: bxum.server.Stop)
+    needs { bxum.server.Serving } fails { bxum.server.ServeError } {
+    defer ports.close()
+    let l = bxum.server.listen(std.sys.SocketAddr.localhost(0))?
+    match try l.port() {
+        .Ok(port) => { let _ = ports.send(port) },
+        .Err(e) => { l.close(); fail e },
+    }
+    serve_until(
+        move l,
+        config,
+        stop,
+        { mut r, mut later => served_app(mut r, mut later) },
+        { move h, mut cx => step_nap(move h, mut cx) },
+        { move h, mut cx => cancel_nap(move h, mut cx) },
+    )?
+}
+
+priv const TEST_CONFIG: bxum.server.ServeConfig = bxum.server.ServeConfig { workers: 2, stops_on_signals: false }
+
+/// A last request: its line, and the fields every one needs.
+priv fn ask_text(line: str) -> str { "$line\r\nHost: x\r\nConnection: close\r\n\r\n" }
+
+priv fn post_text(path: str, rest: str) -> str { "POST $path HTTP/1.1\r\nHost: x\r\nConnection: close\r\n$rest" }
+
+priv fn dial(port: u16) -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+}
+
+/// Sends `text` on a new connection and reads until the server closes it.
+priv fn talk(port: u16, text: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = dial(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, text)?
+    let got = std.bytes.Bytes.new()
+    while std.sys.Net.recv(fd, mut got)? > 0 {}
+    undated(got)
+}
+
+/// Reads until `end` came.
+priv fn read_to(fd: std.os.Fd, end: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    while !undated(got).ends_with(end) { if std.sys.Net.recv(fd, mut got)? == 0 { break } }
+    undated(got)
+}
+
+/// What came, without the `date` lines.
+priv fn undated(got: std.bytes.Bytes) -> str {
+    let out = ""
+    for line in std.text.from_utf8_lossy(got.view_of()).split("\r\n") {
+        if line.starts_with("date: ") { continue }
+        if !out.is_empty() { out.push("|") }
+        out.push(line)
+    }
+    out
+}
+
+test "async: routes that wait and routes that do not" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bxum.server.Peers.Unknown } {
+        with_server(TEST_CONFIG) { port, _stop => try {
+            let text = "content-type: text/plain; charset=utf-8"
+            assert talk(port, ask_text("GET / HTTP/1.1"))? == "HTTP/1.1 200 OK|$text|content-length: 5|connection: close||hello"
+            // A middleware's header reaches the answer that came later.
+            assert talk(port, ask_text("GET /slow/5 HTTP/1.1"))? == "HTTP/1.1 200 OK|$text|x-layer: 1|content-length: 4|connection: close||slow"
+            assert talk(port, ask_text("HEAD /slow/5 HTTP/1.1"))? == "HTTP/1.1 200 OK|$text|x-layer: 1|content-length: 4|connection: close||"
+            assert talk(port, post_text("/slow", "Content-Length: 2\r\n\r\nhi"))?.ends_with("||hi")
+            assert talk(port, ask_text("GET /slow/x HTTP/1.1"))?.starts_with("HTTP/1.1 400 ")
+            assert talk(port, ask_text("GET /nope HTTP/1.1"))?.starts_with("HTTP/1.1 404 ")
+            let big = talk(port, ask_text("GET /big HTTP/1.1"))?
+            assert big.contains("content-length: 3000000|") && big.len() > 3_000_000 && big.ends_with("xx")
+            assert !talk(port, "GET /bye HTTP/1.1\r\nHost: x\r\n\r\n${ask_text("GET / HTTP/1.1")}")?.contains("hello")
+        } }?
+    }
+}
+
+test "async: pipelined requests are answered in order" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bxum.server.Peers.Unknown } {
+        with_server(TEST_CONFIG) { port, _stop => try {
+            let quick = "GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+            let slow = "GET /slow/2 HTTP/1.1\r\nHost: x\r\n\r\n"
+            let got = talk(port, "${"$slow$quick".repeat(20)}${ask_text("GET /nope HTTP/1.1")}")?
+            let parts = got.split("||")
+            assert parts.len() == 42 && parts[41] == ""
+            for i in 1..41 { assert parts[i].starts_with(if i % 2 == 1 { "slow" } else { "hello" }) }
+        } }?
+    }
+}
+
+test "async: bodies" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bxum.server.Peers.Unknown } {
+        let short = std.time.millis(50)
+        with_server(bxum.server.ServeConfig { workers: 1, head_timeout: short, body_timeout: short, stops_on_signals: false }) { port, _stop => try {
+            assert talk(port, post_text("/slow", "Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x\r\nde\r\n0\r\nT: x\r\n\r\n"))?.ends_with("||abcde")
+            assert talk(port, post_text("/slow", "Content-Length: 900000\r\n\r\n${"x".repeat(900_000)}"))?.contains("content-length: 900000|")
+            // Past the limit, by either framing.
+            assert talk(port, post_text("/small", "Content-Length: 11\r\n\r\nx"))?.starts_with("HTTP/1.1 413 ")
+            assert talk(port, post_text("/small", "Transfer-Encoding: chunked\r\n\r\nb\r\nhello world\r\n0\r\n\r\n"))?.starts_with("HTTP/1.1 413 ")
+            assert talk(port, post_text("/small", "Transfer-Encoding: chunked\r\n\r\nzz\r\n"))?.starts_with("HTTP/1.1 400 ")
+            assert talk(port, "GET / HTTP/1.1\r\nHost : x\r\n\r\n")?.starts_with("HTTP/1.1 400 ")
+            // Standing still in the head and in the body.
+            assert talk(port, "GET / HT")?.starts_with("HTTP/1.1 408 ")
+            assert talk(port, post_text("/small", "Content-Length: 5\r\n\r\nhe"))?.starts_with("HTTP/1.1 408 ")
+            // What follows a body is the next request.
+            assert talk(port, "POST /small HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nabcde${ask_text("GET / HTTP/1.1")}")?.ends_with("||hello")
+            let fd = dial(port)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, post_text("/slow", "Expect: 100-continue\r\nContent-Length: 2\r\n\r\n"))?
+            assert read_to(fd, "||")? == "HTTP/1.1 100 Continue||"
+            std.sys.Net.send(fd, "ok")?
+            assert read_to(fd, "||ok")?.ends_with("||ok")
+        } }?
+    }
+}
+
+test "async: what it does not serve is a 501" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bxum.server.Peers.Unknown } {
+        with_server(TEST_CONFIG) { port, _stop => try {
+            assert talk(port, ask_text("GET /file HTTP/1.1"))?.starts_with("HTTP/1.1 501 ")
+            assert talk(port, post_text("/pieces", "Content-Length: 2\r\n\r\nhi"))?.starts_with("HTTP/1.1 501 ")
+        } }?
+    }
+}
+
+test "async: 400 waiting requests on two workers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bxum.server.Peers.Unknown } {
+        with_server(TEST_CONFIG) { port, _stop => try {
+            let from = std.sys.Clock.now()
+            let fds = Vec.new_linear<std.os.Fd>()
+            defer Vec.drain_with(move fds) { move fd => std.sys.Net.close_quiet(move fd) }
+            for _ in 0..400 {
+                fds.push_linear(dial(port)?)
+                std.sys.Net.send(fds[fds.len_linear() - 1], ask_text("GET /slow/300 HTTP/1.1"))?
+            }
+            for fd in fds.view_linear() { assert read_to(fd, "||slow")?.ends_with("||slow") }
+            // One after another they would take 60 seconds on two workers.
+            assert std.sys.Clock.now() - from < 10_000_000_000
+        } }?
+    }
+}
+
+test "async: a stop lets requests finish, up to the limit" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bxum.server.Peers.Unknown } {
+        with_server(TEST_CONFIG) { port, stop => try {
+            // A connection without a request does not hold up the stop.
+            let idle = dial(port)?
+            defer std.sys.Net.close_quiet(move idle)
+            let fd = dial(port)?
+            defer std.sys.Net.close_quiet(move fd)
+            // Both come at once, so the second runs by the time the first is answered.
+            std.sys.Net.send(fd, "GET / HTTP/1.1\r\nHost: x\r\n\r\nGET /slow/300 HTTP/1.1\r\nHost: x\r\n\r\n")?
+            assert read_to(fd, "||hello")?.ends_with("||hello")
+            stop.now()
+            assert read_to(fd, "||slow")?.ends_with("||slow")
+        } }?
+        let from = std.sys.Clock.now()
+        with_server(bxum.server.ServeConfig { workers: 2, stops_on_signals: false, drain_timeout: std.time.millis(100) }) { port, _stop => try {
+            let fd = dial(port)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, "GET / HTTP/1.1\r\nHost: x\r\n\r\nGET /slow/60000 HTTP/1.1\r\nHost: x\r\n\r\n")?
+            assert read_to(fd, "||hello")?.ends_with("||hello")
+        } }?
+        assert std.sys.Clock.now() - from < 10_000_000_000
+    }
+}
+
+test "async: no more connections than the config allows" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bxum.server.Peers.Unknown } {
+        with_server(bxum.server.ServeConfig { workers: 2, max_connections: 1, stops_on_signals: false }) { port, _stop => try {
+            let first = dial(port)?
+            std.sys.Net.send(first, "GET / HTTP/1.1\r\nHost: x\r\n\r\n") ?? ()
+            let answer = read_to(first, "||hello") ?? ""
+            // It waits in the kernel's queue until the first is gone.
+            let second = dial(port) ?? { std.sys.Net.close_quiet(move first); return .Ok(()) }
+            std.sys.Net.close_quiet(move first)
+            defer std.sys.Net.close_quiet(move second)
+            assert answer.ends_with("||hello")
+            std.sys.Net.send(second, ask_text("GET / HTTP/1.1"))?
+            assert read_to(second, "||hello")?.ends_with("||hello")
+        } }?
+    }
+}
