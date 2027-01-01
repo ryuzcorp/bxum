@@ -1,7 +1,7 @@
 /// `bxum`: requests, responses, the router and its middleware, extractors. axum's place, and axum-core's.
 Package {
     name: "bxum"
-    version: "0.8.2"
+    version: "0.8.3"
     src: "src"
     caps: [.Fs, .Net, .Scheduler]
     test_caps: [.Net, .Scheduler]

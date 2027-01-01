@@ -58,8 +58,8 @@ Two of axum's crates have no counterpart. Blood has no re-exports, so a separate
 To use them, name each package in `package.blood`, all at the same version, with the access it asks for in its own `package.blood`:
 
 ```blood
-Dep { name: "bxum", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.7.0", path: "pkg/bxum" }, caps: [.Fs, .Net, .Scheduler] }
-Dep { name: "bxum.server", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.7.0", path: "pkg/server" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio] }
+Dep { name: "bxum", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.3", path: "pkg/bxum" }, caps: [.Fs, .Net, .Scheduler] }
+Dep { name: "bxum.server", source: .Git { url: "https://github.com/ryuzcorp/bxum.git", tag: "v0.8.3", path: "pkg/server" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio] }
 ```
 
 ## How an app works
