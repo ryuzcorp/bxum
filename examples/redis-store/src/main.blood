@@ -18,14 +18,14 @@ const MAX_CONNECTIONS: u64 = 16
 pub struct Store { url: str, idle: std.sync.Mutex<pool.Pool<redis.Client>>, permits: std.sync.Semaphore }
 
 /// What a request to Redis takes.
-pub bundle StoreAccess = { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+pub bundle StoreAccess = { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls }
 
 pub fn Store.new(url: str) -> Store fails { pool.Error } {
     let idle = pool.Pool.new<redis.Client>(pool.Config { max_size: MAX_CONNECTIONS })?
     Store { url: url.clone(), idle: std.sync.Mutex.new(move idle), permits: std.sync.Semaphore.new(MAX_CONNECTIONS) }
 }
 
-pub fn Store.close(move s: Store) needs { std.sys.Net, std.sys.Poll } {
+pub fn Store.close(move s: Store) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
     let Store { idle, .. } = move s
     let left = std.sync.Mutex.into_inner(move idle).into_idle()
     Vec.drain_with(move left) { move c => c.close() }
@@ -50,22 +50,21 @@ fn Store.take(s: Store) -> (redis.Client, pool.LeaseTicket) needs { StoreAccess 
     loop {
         let now = std.sys.Clock.now()
         let given = s.idle.with { mut p => try p.acquire(now) }
-        match move given {
-            .Ok(.Reused { value, ticket }) => {
-                let client = value
-                if (try client.ping()) is .Ok(_) { return (move client, move ticket) }
-                client.close()
+        let .Ok(lease) = move given else { fail .Closed }
+        match move lease {
+            .Reused { value, ticket } => {
+                if (try value.ping()) is .Ok(_) { return (move value, move ticket) }
+                value.close()
                 s.idle.with { mut p => p.discard(move ticket) }
                 continue
             },
-            .Ok(.Create { ticket }) => match try redis.Client.connect_url(s.url) {
+            .Create { ticket } => match try redis.Client.connect_url(s.url) {
                 .Ok(client) => return (move client, move ticket),
                 .Err(e) => {
                     s.idle.with { mut p => p.discard(move ticket) }
                     fail e
                 },
             },
-            .Err(_) => fail .Closed,
         }
     }
 }
@@ -89,7 +88,7 @@ pub fn app(mut r: bxum.Router, s: Store) needs { StoreAccess, std.sys.Stdio } {
 }
 
 pub fn main() needs { bxum.server.Peers } fails { bxum.server.ServeError, redis.Error, pool.Error } {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited } {
         let s = Store.new(std.sys.Env.var("REDIS_URL") ?? DEFAULT_URL)?
         defer s.close()
         // Fails now rather than at the first request.

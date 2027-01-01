@@ -11,7 +11,7 @@ namespace auto_reload
 pub fn app(mut r: bxum.Router) { r.get0("/", { => bxum.Html { text: "<h1>Hello, World!</h1>" } }) }
 
 pub fn main() needs { bxum.server.Peers } fails { bxum.server.ServeError } {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
         let listener = match bxum.server.listen_inherited() {
             .Some(l) => l,
             .None => bxum.server.listen(std.sys.SocketAddr.localhost(3000))?,

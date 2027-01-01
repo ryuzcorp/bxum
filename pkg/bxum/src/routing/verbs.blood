@@ -13,17 +13,17 @@ pub fn Router.handle(mut r: Router, methods: MethodFilter, path: str, handler: (
 }
 
 /// Answers `methods` on `path` with `handler`, which takes no extractor.
-pub fn Router.on0<R: IntoResponse>(mut r: Router, methods: MethodFilter, path: str, handler: () -> R) {
+pub fn Router.on0<R: IntoResponse + std.Storable>(mut r: Router, methods: MethodFilter, path: str, handler: () -> R) {
     if reaches_route(mut r, methods, path) { r.out = .Some(handler().into_response()) }
 }
 
 /// Answers `methods` on `path` with `handler`, which takes one extractor.
-pub fn Router.on<A: FromRequest, R: IntoResponse>(mut r: Router, methods: MethodFilter, path: str, handler: A -> R) {
+pub fn Router.on<A: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, methods: MethodFilter, path: str, handler: A -> R) {
     if reaches_route(mut r, methods, path) { r.out = .Some(run_handler(mut r.req, handler)) }
 }
 
 /// Answers `methods` on `path` with `handler`, which takes two extractors.
-pub fn Router.on2<A: FromRequest, B: FromRequest, R: IntoResponse>(
+pub fn Router.on2<A: FromRequest, B: FromRequest, R: IntoResponse + std.Storable>(
     mut r: Router,
     methods: MethodFilter,
     path: str,
@@ -37,7 +37,7 @@ pub fn Router.on2<A: FromRequest, B: FromRequest, R: IntoResponse>(
 }
 
 /// Answers `methods` on `path` with `handler`, which takes three extractors.
-pub fn Router.on3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse>(
+pub fn Router.on3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse + std.Storable>(
     mut r: Router,
     methods: MethodFilter,
     path: str,
@@ -51,7 +51,7 @@ pub fn Router.on3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoRespons
 }
 
 /// Answers `methods` on `path` with `handler`, which takes four extractors.
-pub fn Router.on4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse>(
+pub fn Router.on4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse + std.Storable>(
     mut r: Router,
     methods: MethodFilter,
     path: str,
@@ -66,111 +66,111 @@ pub fn Router.on4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest
 
 
 /// [[Router.on0]] for GET.
-pub fn Router.get0<R: IntoResponse>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.GET, path, handler) }
+pub fn Router.get0<R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.GET, path, handler) }
 /// [[Router.on]] for GET.
-pub fn Router.get<A: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.GET, path, handler) }
+pub fn Router.get<A: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.GET, path, handler) }
 /// [[Router.on2]] for GET.
-pub fn Router.get2<A: FromRequest, B: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.GET, path, handler) }
+pub fn Router.get2<A: FromRequest, B: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.GET, path, handler) }
 /// [[Router.on3]] for GET.
-pub fn Router.get3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.GET, path, handler) }
+pub fn Router.get3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.GET, path, handler) }
 /// [[Router.on4]] for GET.
-pub fn Router.get4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.GET, path, handler) }
+pub fn Router.get4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.GET, path, handler) }
 
 /// [[Router.on0]] for POST.
-pub fn Router.post0<R: IntoResponse>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.POST, path, handler) }
+pub fn Router.post0<R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.POST, path, handler) }
 /// [[Router.on]] for POST.
-pub fn Router.post<A: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.POST, path, handler) }
+pub fn Router.post<A: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.POST, path, handler) }
 /// [[Router.on2]] for POST.
-pub fn Router.post2<A: FromRequest, B: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.POST, path, handler) }
+pub fn Router.post2<A: FromRequest, B: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.POST, path, handler) }
 /// [[Router.on3]] for POST.
-pub fn Router.post3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.POST, path, handler) }
+pub fn Router.post3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.POST, path, handler) }
 /// [[Router.on4]] for POST.
-pub fn Router.post4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.POST, path, handler) }
+pub fn Router.post4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.POST, path, handler) }
 
 /// [[Router.on0]] for PUT.
-pub fn Router.put0<R: IntoResponse>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.PUT, path, handler) }
+pub fn Router.put0<R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.PUT, path, handler) }
 /// [[Router.on]] for PUT.
-pub fn Router.put<A: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.PUT, path, handler) }
+pub fn Router.put<A: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.PUT, path, handler) }
 /// [[Router.on2]] for PUT.
-pub fn Router.put2<A: FromRequest, B: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.PUT, path, handler) }
+pub fn Router.put2<A: FromRequest, B: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.PUT, path, handler) }
 /// [[Router.on3]] for PUT.
-pub fn Router.put3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.PUT, path, handler) }
+pub fn Router.put3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.PUT, path, handler) }
 /// [[Router.on4]] for PUT.
-pub fn Router.put4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.PUT, path, handler) }
+pub fn Router.put4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.PUT, path, handler) }
 
 /// [[Router.on0]] for DELETE.
-pub fn Router.delete0<R: IntoResponse>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.DELETE, path, handler) }
+pub fn Router.delete0<R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.DELETE, path, handler) }
 /// [[Router.on]] for DELETE.
-pub fn Router.delete<A: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.DELETE, path, handler) }
+pub fn Router.delete<A: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.DELETE, path, handler) }
 /// [[Router.on2]] for DELETE.
-pub fn Router.delete2<A: FromRequest, B: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.DELETE, path, handler) }
+pub fn Router.delete2<A: FromRequest, B: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.DELETE, path, handler) }
 /// [[Router.on3]] for DELETE.
-pub fn Router.delete3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.DELETE, path, handler) }
+pub fn Router.delete3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.DELETE, path, handler) }
 /// [[Router.on4]] for DELETE.
-pub fn Router.delete4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.DELETE, path, handler) }
+pub fn Router.delete4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.DELETE, path, handler) }
 
 /// [[Router.on0]] for PATCH.
-pub fn Router.patch0<R: IntoResponse>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.PATCH, path, handler) }
+pub fn Router.patch0<R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.PATCH, path, handler) }
 /// [[Router.on]] for PATCH.
-pub fn Router.patch<A: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.PATCH, path, handler) }
+pub fn Router.patch<A: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.PATCH, path, handler) }
 /// [[Router.on2]] for PATCH.
-pub fn Router.patch2<A: FromRequest, B: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.PATCH, path, handler) }
+pub fn Router.patch2<A: FromRequest, B: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.PATCH, path, handler) }
 /// [[Router.on3]] for PATCH.
-pub fn Router.patch3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.PATCH, path, handler) }
+pub fn Router.patch3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.PATCH, path, handler) }
 /// [[Router.on4]] for PATCH.
-pub fn Router.patch4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.PATCH, path, handler) }
+pub fn Router.patch4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.PATCH, path, handler) }
 
 /// [[Router.on0]] for HEAD.
-pub fn Router.head0<R: IntoResponse>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.HEAD, path, handler) }
+pub fn Router.head0<R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.HEAD, path, handler) }
 /// [[Router.on]] for HEAD.
-pub fn Router.head<A: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.HEAD, path, handler) }
+pub fn Router.head<A: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.HEAD, path, handler) }
 /// [[Router.on2]] for HEAD.
-pub fn Router.head2<A: FromRequest, B: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.HEAD, path, handler) }
+pub fn Router.head2<A: FromRequest, B: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.HEAD, path, handler) }
 /// [[Router.on3]] for HEAD.
-pub fn Router.head3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.HEAD, path, handler) }
+pub fn Router.head3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.HEAD, path, handler) }
 /// [[Router.on4]] for HEAD.
-pub fn Router.head4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.HEAD, path, handler) }
+pub fn Router.head4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.HEAD, path, handler) }
 
 /// [[Router.on0]] for OPTIONS.
-pub fn Router.options0<R: IntoResponse>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.OPTIONS, path, handler) }
+pub fn Router.options0<R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.OPTIONS, path, handler) }
 /// [[Router.on]] for OPTIONS.
-pub fn Router.options<A: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.OPTIONS, path, handler) }
+pub fn Router.options<A: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.OPTIONS, path, handler) }
 /// [[Router.on2]] for OPTIONS.
-pub fn Router.options2<A: FromRequest, B: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.OPTIONS, path, handler) }
+pub fn Router.options2<A: FromRequest, B: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.OPTIONS, path, handler) }
 /// [[Router.on3]] for OPTIONS.
-pub fn Router.options3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.OPTIONS, path, handler) }
+pub fn Router.options3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.OPTIONS, path, handler) }
 /// [[Router.on4]] for OPTIONS.
-pub fn Router.options4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.OPTIONS, path, handler) }
+pub fn Router.options4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.OPTIONS, path, handler) }
 
 /// [[Router.on0]] for TRACE.
-pub fn Router.trace0<R: IntoResponse>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.TRACE, path, handler) }
+pub fn Router.trace0<R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.TRACE, path, handler) }
 /// [[Router.on]] for TRACE.
-pub fn Router.trace<A: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.TRACE, path, handler) }
+pub fn Router.trace<A: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.TRACE, path, handler) }
 /// [[Router.on2]] for TRACE.
-pub fn Router.trace2<A: FromRequest, B: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.TRACE, path, handler) }
+pub fn Router.trace2<A: FromRequest, B: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.TRACE, path, handler) }
 /// [[Router.on3]] for TRACE.
-pub fn Router.trace3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.TRACE, path, handler) }
+pub fn Router.trace3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.TRACE, path, handler) }
 /// [[Router.on4]] for TRACE.
-pub fn Router.trace4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.TRACE, path, handler) }
+pub fn Router.trace4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.TRACE, path, handler) }
 
 /// [[Router.on0]] for CONNECT.
-pub fn Router.connect0<R: IntoResponse>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.CONNECT, path, handler) }
+pub fn Router.connect0<R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.CONNECT, path, handler) }
 /// [[Router.on]] for CONNECT.
-pub fn Router.connect<A: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.CONNECT, path, handler) }
+pub fn Router.connect<A: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.CONNECT, path, handler) }
 /// [[Router.on2]] for CONNECT.
-pub fn Router.connect2<A: FromRequest, B: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.CONNECT, path, handler) }
+pub fn Router.connect2<A: FromRequest, B: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.CONNECT, path, handler) }
 /// [[Router.on3]] for CONNECT.
-pub fn Router.connect3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.CONNECT, path, handler) }
+pub fn Router.connect3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.CONNECT, path, handler) }
 /// [[Router.on4]] for CONNECT.
-pub fn Router.connect4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.CONNECT, path, handler) }
+pub fn Router.connect4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.CONNECT, path, handler) }
 
 /// [[Router.on0]] for every method.
-pub fn Router.any0<R: IntoResponse>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.ANY, path, handler) }
+pub fn Router.any0<R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: () -> R) { r.on0(MethodFilter.ANY, path, handler) }
 /// [[Router.on]] for every method.
-pub fn Router.any<A: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.ANY, path, handler) }
+pub fn Router.any<A: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: A -> R) { r.on(MethodFilter.ANY, path, handler) }
 /// [[Router.on2]] for every method.
-pub fn Router.any2<A: FromRequest, B: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.ANY, path, handler) }
+pub fn Router.any2<A: FromRequest, B: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B) -> R) { r.on2(MethodFilter.ANY, path, handler) }
 /// [[Router.on3]] for every method.
-pub fn Router.any3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.ANY, path, handler) }
+pub fn Router.any3<A: FromRequest, B: FromRequest, C: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C) -> R) { r.on3(MethodFilter.ANY, path, handler) }
 /// [[Router.on4]] for every method.
-pub fn Router.any4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.ANY, path, handler) }
+pub fn Router.any4<A: FromRequest, B: FromRequest, C: FromRequest, D: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, path: str, handler: (A, B, C, D) -> R) { r.on4(MethodFilter.ANY, path, handler) }

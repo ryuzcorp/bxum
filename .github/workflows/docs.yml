@@ -33,7 +33,7 @@ jobs:
         with:
           mise_toml: |
             [tools]
-            "github:anomalyco/blood" = "0.0.25"
+            "github:anomalyco/blood" = "0.0.30"
             "github:ryuzcorp/blud" = "0.3.0"
       - run: blood pkg fetch
       - run: blud build

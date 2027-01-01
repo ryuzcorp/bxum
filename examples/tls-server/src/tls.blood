@@ -11,8 +11,8 @@ const IDLE_NS: u64 = 300_000_000_000
 
 /// Accepts connections on `listener` until a signal comes or `stop` is set, and returns when all
 /// that are open are done. Their number is limited, and so is the time each takes for its handshake.
-pub fn serve_tls(listener: std.os.Fd, server: tls.TlsServer, app: str, signals: std.sys.SignalWatcher, stop: bxum.server.Stop)
-    needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn serve_tls(listener: std.os.Fd, server: tls.Server, app: str, signals: std.sys.SignalWatcher, stop: bxum.server.Stop)
+    needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, std.tasks.Tasks, tls.Tls } fails { std.sys.IoError } {
     std.sys.Net.set_nonblocking(listener, true)?
     let waiting = std.sync.Channel.new<tls.io.Handshake>(CONNECTIONS)
     let ended: Result<(), std.sys.IoError> = .Ok(())
@@ -29,8 +29,8 @@ pub fn serve_tls(listener: std.os.Fd, server: tls.TlsServer, app: str, signals: 
     ended?
 }
 
-fn accept_all(listener: std.os.Fd, server: tls.TlsServer, waiting: std.sync.Channel<tls.io.Handshake>, signals: std.sys.SignalWatcher, stop: bxum.server.Stop)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { std.sys.IoError } {
+fn accept_all(listener: std.os.Fd, server: tls.Server, waiting: std.sync.Channel<tls.io.Handshake>, signals: std.sys.SignalWatcher, stop: bxum.server.Stop)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, tls.Tls } fails { std.sys.IoError } {
     while !stop.is_set() && std.sys.Signals.try_recv(signals)? is .None {
         match try std.sys.Net.accept_nonblocking(listener) {
             .Ok(fd) => {
@@ -40,7 +40,7 @@ fn accept_all(listener: std.os.Fd, server: tls.TlsServer, waiting: std.sync.Chan
                 }
                 let seed: [u8; 32] = [0; 32]
                 for i in 0..32 { seed[i] = random[i] }
-                let hs = tls.io.Handshake.server(server, move fd, seed, std.sys.Clock.now() / 1_000_000, HANDSHAKE_MS)
+                let .Ok(hs) = try tls.io.Handshake.server(server, move fd, seed, std.sys.Clock.now() / 1_000_000, HANDSHAKE_MS) else { continue }
                 // One too many is turned away.
                 if waiting.try_send(move hs) is .Err(.Full { item: hs } | .Closed { item: hs }) { hs.close() }
             },
@@ -50,7 +50,7 @@ fn accept_all(listener: std.os.Fd, server: tls.TlsServer, waiting: std.sync.Chan
     }
 }
 
-fn take_connections(waiting: std.sync.Channel<tls.io.Handshake>, app: str) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } {
+fn take_connections(waiting: std.sync.Channel<tls.io.Handshake>, app: str) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, tls.Tls } {
     while (try waiting.recv()) is .Ok(hs) {
         let .Some(stream) = shake_hands(move hs) else { continue }
         match try std.sys.Unix.connect(app) {
@@ -64,7 +64,7 @@ fn take_connections(waiting: std.sync.Channel<tls.io.Handshake>, app: str) needs
     }
 }
 
-fn shake_hands(move hs: tls.io.Handshake) -> Option<tls.io.Stream> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+fn shake_hands(move hs: tls.io.Handshake) -> Option<tls.io.Stream> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let deadline = std.sync.wait_clock_ns() + HANDSHAKE_MS * 1_000_000
     loop {
         match try hs.drive(std.sys.Clock.now() / 1_000_000) {
@@ -79,7 +79,7 @@ fn shake_hands(move hs: tls.io.Handshake) -> Option<tls.io.Stream> needs { std.s
 }
 
 /// Passes bytes both ways until the app has ended its side, or one of the two is gone.
-fn pass_on(move stream: tls.io.Stream, mut plain: bxum.Wire) needs { std.sys.Net, std.sys.Poll } {
+fn pass_on(move stream: tls.io.Stream, mut plain: bxum.Wire) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
     if !plain.set_blocking(false) { return stream.close() }
     let from_client = std.bytes.Bytes.new()
     let is_client_done = false
@@ -145,7 +145,7 @@ fn pass_on(move stream: tls.io.Stream, mut plain: bxum.Wire) needs { std.sys.Net
 }
 
 /// Ends the TLS as it should be ended, so that the client knows it got everything.
-fn say_goodbye(move stream: tls.io.Stream) needs { std.sys.Net, std.sys.Poll } {
+fn say_goodbye(move stream: tls.io.Stream) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
     let deadline = std.sync.wait_clock_ns() + 10_000_000_000
     let state = stream.shutdown_write()
     loop {

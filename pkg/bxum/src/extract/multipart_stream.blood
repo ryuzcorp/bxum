@@ -198,7 +198,7 @@ priv fn MultipartStream.receive(mut m: MultipartStream) needs { std.sys.Net, std
 ///             "$size bytes"
 ///         } })
 ///     }
-pub fn Router.receive_multipart<A: FromRequest, R: IntoResponse>(
+pub fn Router.receive_multipart<A: FromRequest, R: IntoResponse + std.Storable>(
     mut r: Router,
     methods: MethodFilter,
     path: str,

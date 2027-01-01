@@ -8,5 +8,6 @@ Package {
         Dep { name: "bxum.extra", caps: [.Fs, .Net, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
 }

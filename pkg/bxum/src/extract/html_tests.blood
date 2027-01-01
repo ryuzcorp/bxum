@@ -3,7 +3,7 @@ namespace bxum
 priv const REPLIES_EXAMPLE_URL: str = "https://example.com"
 
 /// Answers `GET /` with `handler` through the router, as a client would see it.
-priv fn replies_get<R: IntoResponse>(handler: () -> R) -> Response needs { std.sys.Net } fails { RouteError } {
+priv fn replies_get<R: IntoResponse + std.Storable>(handler: () -> R) -> Response needs { std.sys.Net } fails { RouteError } {
     oneshot(Request.new(.Get, "/"), { mut r => r.on0(MethodFilter.GET, "/", handler) })?
 }
 

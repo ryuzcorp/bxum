@@ -4,7 +4,7 @@ A web framework for [Blood](https://blood-lang.org/), and a rewrite of [axum](ht
 
 [Documentation](https://bxum.bloodpkgs.org/), with a page for every type and example.
 
-Needs Blood 0.0.25. Blood is an early pre-alpha and its cryptography is unaudited: keep bxum behind a reverse proxy, which also does TLS.
+Needs Blood 0.0.30. Blood is an early pre-alpha and its cryptography is unaudited: keep bxum behind a reverse proxy, which also does TLS.
 
 ```blood
 namespace hello

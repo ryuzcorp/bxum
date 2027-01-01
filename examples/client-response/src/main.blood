@@ -43,7 +43,7 @@ pub fn app(mut r: bxum.Router, url: str) needs { http.Client, std.sys.Net, std.t
 
 pub fn main() needs { bxum.server.Peers } fails { bxum.server.ServeError } {
     let client = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(client) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Disabled, http.Client.Reactor(client) } {
         bxum.server.serve(3000, { mut r => app(mut r, "http://127.0.0.1:3000/stream") })?
     }
 }

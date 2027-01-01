@@ -157,7 +157,7 @@ priv fn edge_rank(kind: SegmentKind) -> u64 {
 priv fn child_for(mut t: PathTree, node: u32, kind: SegmentKind) -> u32 {
     let to = t.nodes.len().to_u32()
     if kind is .Literal { text } {
-        if t.nodes[node.to_u64()].literals.get_view(text) is .Some(old) { return old.to_owned() }
+        if t.nodes[node.to_u64()].literals.get_view(text) is .Some(old) { return old }
         t.nodes.push(PathNode {})
         t.nodes[node.to_u64()].literals.insert(text.clone(), to)
         return to
@@ -190,7 +190,7 @@ priv fn find_entry(t: PathTree, node: u32, path: str, at: u64, mut params: Vec<P
     let end = std.bytes.find_byte(path, at, path.len(), '/')
     let segment = path[at..end]
     if here.literals.get_view_str(segment) is .Some(to) {
-        if find_entry(t, to.to_owned(), path, end + 1, mut params) is .Some(entry) { return .Some(entry) }
+        if find_entry(t, to, path, end + 1, mut params) is .Some(entry) { return .Some(entry) }
     }
     for e in here.edges {
         let mark = params.len()

@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS users (
 pub struct Db { config: pg.Config, idle: std.sync.Mutex<pool.Pool<pg.Conn>>, permits: std.sync.Semaphore }
 
 /// What a request to the database takes.
-pub bundle DbAccess = { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+pub bundle DbAccess = { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls }
 
 pub fn Db.new(url: str) -> Db fails { pg.Error, pool.Error } {
     let config = pg.Config.from_url(url)?
@@ -35,7 +35,7 @@ pub fn Db.new(url: str) -> Db fails { pg.Error, pool.Error } {
     Db { config, idle: std.sync.Mutex.new(move idle), permits: std.sync.Semaphore.new(MAX_CONNECTIONS) }
 }
 
-pub fn Db.close(move db: Db) needs { std.sys.Net, std.sys.Poll } {
+pub fn Db.close(move db: Db) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
     let Db { idle, .. } = move db
     let left = std.sync.Mutex.into_inner(move idle).into_idle()
     Vec.drain_with(move left) { move c => c.close() }
@@ -59,22 +59,21 @@ fn Db.take(db: Db) -> (pg.Conn, pool.LeaseTicket) needs { DbAccess } fails { pg.
     loop {
         let now = std.sys.Clock.now()
         let given = db.idle.with { mut p => try p.acquire(now) }
-        match move given {
-            .Ok(.Reused { value, ticket }) => {
-                let conn = value
-                if conn.check_idle() { return (move conn, move ticket) }
-                conn.close()
+        let .Ok(lease) = move given else { fail .Closed }
+        match move lease {
+            .Reused { value, ticket } => {
+                if value.check_idle() { return (move value, move ticket) }
+                value.close()
                 db.idle.with { mut p => p.discard(move ticket) }
                 continue
             },
-            .Ok(.Create { ticket }) => match try pg.connect(db.config) {
+            .Create { ticket } => match try pg.connect(db.config) {
                 .Ok(conn) => return (move conn, move ticket),
                 .Err(e) => {
                     db.idle.with { mut p => p.discard(move ticket) }
                     fail e
                 },
             },
-            .Err(_) => fail .Closed,
         }
     }
 }
@@ -149,7 +148,7 @@ pub fn app(mut r: bxum.Router, db: Db) needs { DbAccess, std.sys.Stdio } {
 }
 
 pub fn main() needs { bxum.server.Peers } fails { bxum.server.ServeError, pg.Error, pool.Error } {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } {
         let db = Db.new(std.sys.Env.var("DATABASE_URL") ?? DEFAULT_URL)?
         defer db.close()
         create_table(db)?

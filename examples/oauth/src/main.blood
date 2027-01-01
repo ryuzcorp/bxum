@@ -163,7 +163,7 @@ fn required(name: str) -> str needs { std.sys.Env } fails { std.sys.IoError } {
 }
 
 pub fn main() needs { bxum.server.Peers } fails { bxum.server.ServeError, std.sys.IoError, bxum.extra.CookieError } {
-    provide { http.Client.Host, std.Log.Null, log.Stderr(log.Stderr.Config {}) } {
+    provide { tls.Unaudited, http.Client.Host, std.Log.Null, log.Stderr(log.Stderr.Config {}) } {
         let c = config()?
         bxum.server.serve(3000, { mut r => app(mut r, c) })?
     }

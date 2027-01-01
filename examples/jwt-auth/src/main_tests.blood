@@ -1,20 +1,20 @@
 namespace jwt_auth
 
-priv fn ask(move req: bxum.Request, keys: Keys) -> bxum.Response needs { std.sys.Net, std.sys.Clock } {
+priv fn ask(move req: bxum.Request, keys: Keys) -> bxum.Response needs { std.sys.Net, std.sys.Clock, crypto.Crypto } {
     bxum.oneshot(move req, { mut r => app(mut r, keys) }) ?? bxum.Response.new(.NotImplemented)
 }
 
-priv fn login(body: str, keys: Keys) -> bxum.Response needs { std.sys.Net, std.sys.Clock } {
+priv fn login(body: str, keys: Keys) -> bxum.Response needs { std.sys.Net, std.sys.Clock, crypto.Crypto } {
     ask(bxum.Request.new(.Post, "/authorize").with_header("content-type", "application/json").with_body(body), keys)
 }
 
-priv fn enter(token: str, keys: Keys) -> bxum.Response needs { std.sys.Net, std.sys.Clock } {
+priv fn enter(token: str, keys: Keys) -> bxum.Response needs { std.sys.Net, std.sys.Clock, crypto.Crypto } {
     ask(bxum.Request.new(.Get, "/protected").with_header("authorization", "Bearer $token"), keys)
 }
 
 test "a token of ours opens the door, and no other" {
-    let keys = Keys.new("s".repeat(32))?
-    provide { std.sys.Net.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.sys.Clock.Live, crypto.Unaudited } {
+        let keys = Keys.new("s".repeat(32))?
         let auth = std.json.decode<AuthBody>(login(r#"{"client_id":"foo","client_secret":"bar"}"#, keys).text())?
         assert enter(auth.access_token, keys).text().contains("Email: b@b.com\nCompany: ACME")
         assert enter(auth.access_token, Keys.new("t".repeat(32))?).status == .Unauthorized
@@ -26,10 +26,10 @@ test "a token of ours opens the door, and no other" {
 }
 
 test "only who knows the secret gets a token" {
-    let keys = Keys.new("s".repeat(32))?
-    provide { std.sys.Net.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.sys.Clock.Live, crypto.Unaudited } {
+        let keys = Keys.new("s".repeat(32))?
         assert login(r#"{"client_id":"foo","client_secret":"baz"}"#, keys).status == .Unauthorized
         assert login(r#"{"client_id":"foo"}"#, keys).text() == r#"{"error":"Missing credentials"}"#
+        assert (try Keys.new("short")) is .Err(_)
     }
-    assert (try Keys.new("short")) is .Err(_)
 }

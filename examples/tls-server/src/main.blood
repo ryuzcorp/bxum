@@ -44,17 +44,17 @@ fn serve_redirects(stop: bxum.server.Stop) needs { bxum.server.Serving } fails {
     bxum.server.serve_until(bxum.server.listen(std.sys.SocketAddr.localhost(HTTP_PORT))?, config, stop, { mut r => redirect_app(mut r) })?
 }
 
-fn read_identity(cert: str, key: str) -> tls.TlsServer needs { std.sys.Fs } fails { std.sys.IoError, tls.ServerConfigError } {
+fn read_identity(cert: str, key: str) -> tls.Server needs { std.sys.Fs, tls.Tls } fails { std.sys.IoError, tls.ServerConfigError, tls.Error } {
     let chain = std.sys.Fs.read(cert)?
     let identity = tls.ServerIdentity.from_pem(chain, std.sys.Fs.read(key)?, [])?
     // The one certificate for whatever name is asked for.
-    tls.TlsServer.from_config(tls.ServerConfig { identities: [identity], fallback: .Some(0), alpn: ["http/1.1"] })?
+    tls.Tls.open_server(tls.ServerConfig { identities: [identity], fallback: .Some(0), alpn: ["http/1.1"] })?
 }
 
-pub fn main() needs { bxum.server.Peers } fails { bxum.server.ServeError, std.sys.IoError, tls.ServerConfigError } {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+pub fn main() needs { bxum.server.Peers } fails { bxum.server.ServeError, std.sys.IoError, tls.ServerConfigError, tls.Error } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited } {
         let server = read_identity(std.sys.Env.var("CERT") ?? "cert.pem", std.sys.Env.var("KEY") ?? "key.pem")?
-        defer server.close()
+        defer tls.Tls.close_server(move server)
         let dir = "${std.sys.temp_dir()}/bxum-tls-${std.sys.Process.pid()}"
         std.sys.Fs.create_dir_mode(dir, 0o700)?
         defer { let _ = try std.sys.Fs.remove_tree(dir) }

@@ -12,7 +12,7 @@ namespace jwt_auth
 pub struct Keys { signing: jwt.SigningKey, verifying: jwt.VerifyingKey }
 
 /// Fails for a secret of less than 32 bytes.
-pub fn Keys.new(secret: str) -> Keys fails { jwt.Error } {
+pub fn Keys.new(secret: str) -> Keys needs { crypto.Crypto } fails { jwt.Error } {
     let signing = jwt.SigningKey.hs256(secret)?
     Keys { signing, verifying: signing.verifying_key()? }
 }
@@ -48,7 +48,7 @@ impl bxum.IntoResponse for AuthError {
 
 fn unix_time() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
 
-fn authorize(given: Credentials, keys: Keys) -> bxum.Json<AuthBody> needs { std.sys.Clock } fails { AuthError } {
+fn authorize(given: Credentials, keys: Keys) -> bxum.Json<AuthBody> needs { std.sys.Clock, crypto.Crypto } fails { AuthError } {
     if given.client_id.is_empty() || given.client_secret.is_empty() { fail .MissingCredentials }
     // A real app looks the client up, and compares a hash of the secret.
     if given.client_id != "foo" || given.client_secret != "bar" { fail .WrongCredentials }
@@ -58,7 +58,7 @@ fn authorize(given: Credentials, keys: Keys) -> bxum.Json<AuthBody> needs { std.
 }
 
 /// Reads the claims of the request's token, for the handlers behind it, or turns the request away.
-fn check_token(keys: Keys, mut req: bxum.Request, next: (mut bxum.Request) -> bxum.Response) -> bxum.Response needs { std.sys.Clock } {
+fn check_token(keys: Keys, mut req: bxum.Request, next: (mut bxum.Request) -> bxum.Response) -> bxum.Response needs { std.sys.Clock, crypto.Crypto } {
     match try read_claims(mut req, keys) {
         .Ok(claims) => {
             req.extensions.insert(claims)
@@ -68,7 +68,7 @@ fn check_token(keys: Keys, mut req: bxum.Request, next: (mut bxum.Request) -> bx
     }
 }
 
-fn read_claims(mut req: bxum.Request, keys: Keys) -> Claims needs { std.sys.Clock } fails { AuthError } {
+fn read_claims(mut req: bxum.Request, keys: Keys) -> Claims needs { std.sys.Clock, crypto.Crypto } fails { AuthError } {
     let auth = req.extract<bxum.extra.TypedHeader<bxum.extra.Authorization<bxum.extra.Bearer>>>() ?? fail .InvalidToken
     let rules = jwt.Validation { allowed_algorithms: .only(.HS256), now: unix_time() }
     let token = jwt.verify_typed<Claims>(auth.value.credentials.token, keys.verifying, rules) ?? fail .InvalidToken
@@ -79,13 +79,13 @@ fn protected(claims: bxum.Extension<Claims>) -> str {
     "Welcome to the protected area :)\nYour data:\nEmail: ${claims.value.sub}\nCompany: ${claims.value.company}\n"
 }
 
-pub fn app(mut r: bxum.Router, keys: Keys) needs { std.sys.Clock } {
+pub fn app(mut r: bxum.Router, keys: Keys) needs { std.sys.Clock, crypto.Crypto } {
     r.post("/authorize", { (given: bxum.Json<Credentials>) -> Result<bxum.Json<AuthBody>, AuthError> => try authorize(given.value, keys) })
     r.route_layer_with(keys, check_token) { mut r => r.get("/protected", protected) }
 }
 
 pub fn main() needs { bxum.server.Peers } fails { bxum.server.ServeError, jwt.Error } {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited } {
         // Too short when it is not set, which `Keys.new` says.
         let keys = Keys.new(std.sys.Env.var("JWT_SECRET") ?? "")?
         bxum.server.serve(3000, { mut r => app(mut r, keys) })?

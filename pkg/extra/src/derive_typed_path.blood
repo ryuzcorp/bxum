@@ -239,26 +239,26 @@ pub fn append_query<Q: bxum.Params>(mut uri: str, params: Q) {
 }
 
 /// Answers `methods` on the pattern of `P` with `handler`, whose one extractor is the typed path.
-pub fn typed_on<P: TypedPath + bxum.FromRequest, R: bxum.IntoResponse>(mut r: bxum.Router, methods: bxum.MethodFilter, handler: P -> R) {
+pub fn typed_on<P: TypedPath + bxum.FromRequest, R: bxum.IntoResponse + std.Storable>(mut r: bxum.Router, methods: bxum.MethodFilter, handler: P -> R) {
     r.on(methods, TypedPath.path_pattern<P>(), handler)
 }
 
 /// Like [[typed_on]], for a handler with a second extractor after the typed path.
-pub fn typed_on2<P: TypedPath + bxum.FromRequest, B: bxum.FromRequest, R: bxum.IntoResponse>(mut r: bxum.Router, methods: bxum.MethodFilter, handler: (P, B) -> R) {
+pub fn typed_on2<P: TypedPath + bxum.FromRequest, B: bxum.FromRequest, R: bxum.IntoResponse + std.Storable>(mut r: bxum.Router, methods: bxum.MethodFilter, handler: (P, B) -> R) {
     r.on2(methods, TypedPath.path_pattern<P>(), handler)
 }
 
 /// `GET` on the pattern of `P` (see [[typed_on]]).
-pub fn typed_get<P: TypedPath + bxum.FromRequest, R: bxum.IntoResponse>(mut r: bxum.Router, handler: P -> R) { typed_on(mut r, bxum.MethodFilter.GET, handler) }
+pub fn typed_get<P: TypedPath + bxum.FromRequest, R: bxum.IntoResponse + std.Storable>(mut r: bxum.Router, handler: P -> R) { typed_on(mut r, bxum.MethodFilter.GET, handler) }
 
 /// `POST` on the pattern of `P` (see [[typed_on]]).
-pub fn typed_post<P: TypedPath + bxum.FromRequest, R: bxum.IntoResponse>(mut r: bxum.Router, handler: P -> R) { typed_on(mut r, bxum.MethodFilter.POST, handler) }
+pub fn typed_post<P: TypedPath + bxum.FromRequest, R: bxum.IntoResponse + std.Storable>(mut r: bxum.Router, handler: P -> R) { typed_on(mut r, bxum.MethodFilter.POST, handler) }
 
 /// `PUT` on the pattern of `P` (see [[typed_on]]).
-pub fn typed_put<P: TypedPath + bxum.FromRequest, R: bxum.IntoResponse>(mut r: bxum.Router, handler: P -> R) { typed_on(mut r, bxum.MethodFilter.PUT, handler) }
+pub fn typed_put<P: TypedPath + bxum.FromRequest, R: bxum.IntoResponse + std.Storable>(mut r: bxum.Router, handler: P -> R) { typed_on(mut r, bxum.MethodFilter.PUT, handler) }
 
 /// `DELETE` on the pattern of `P` (see [[typed_on]]).
-pub fn typed_delete<P: TypedPath + bxum.FromRequest, R: bxum.IntoResponse>(mut r: bxum.Router, handler: P -> R) { typed_on(mut r, bxum.MethodFilter.DELETE, handler) }
+pub fn typed_delete<P: TypedPath + bxum.FromRequest, R: bxum.IntoResponse + std.Storable>(mut r: bxum.Router, handler: P -> R) { typed_on(mut r, bxum.MethodFilter.DELETE, handler) }
 
 /// `PATCH` on the pattern of `P` (see [[typed_on]]).
-pub fn typed_patch<P: TypedPath + bxum.FromRequest, R: bxum.IntoResponse>(mut r: bxum.Router, handler: P -> R) { typed_on(mut r, bxum.MethodFilter.PATCH, handler) }
+pub fn typed_patch<P: TypedPath + bxum.FromRequest, R: bxum.IntoResponse + std.Storable>(mut r: bxum.Router, handler: P -> R) { typed_on(mut r, bxum.MethodFilter.PATCH, handler) }

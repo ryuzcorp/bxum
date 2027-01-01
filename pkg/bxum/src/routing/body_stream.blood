@@ -120,7 +120,7 @@ priv fn body_broke_off() -> Rejection { Rejection.new(.BodyBroken, "Failed to re
 /// The handler keeps a worker for as long as the upload takes, like a [[Router.stream]] route, and
 /// counts towards the same number at once. A body that is not read to its end closes the
 /// connection after the response.
-pub fn Router.receive<A: FromRequest, R: IntoResponse>(
+pub fn Router.receive<A: FromRequest, R: IntoResponse + std.Storable>(
     mut r: Router,
     methods: MethodFilter,
     path: str,

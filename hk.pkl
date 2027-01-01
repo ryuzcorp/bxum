@@ -1,0 +1,17 @@
+amends "hk:/Config.pkl"
+
+local checks = new Mapping {
+    ["blood-check-lint-test"] {
+        glob = List("pkg/**", "examples/**", "tests/**", "package.lock", "workspace.blood")
+        check = "blood pkg fetch && blood check && blood lint && blood test"
+    }
+}
+
+hooks {
+    ["check"] {
+        steps = checks
+    }
+    ["pre-push"] {
+        steps = checks
+    }
+}

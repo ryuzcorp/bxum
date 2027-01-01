@@ -568,29 +568,29 @@ pub fn Router.body_limit(mut r: Router, limit: u64, routes: (mut Router) -> ()) 
 
 /// Answers whatever no route under the current prefix takes, with `handler`, which takes one
 /// extractor. A [[Router.method_not_allowed_fallback]] takes the requests whose path has routes.
-pub fn Router.fallback<A: FromRequest, R: IntoResponse>(mut r: Router, handler: A -> R) {
+pub fn Router.fallback<A: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, handler: A -> R) {
     if r.reaches_fallback(false) { r.out = .Some(run_handler(mut r.req, handler)) }
 }
 
 /// [[Router.fallback]] with a handler that takes no extractor.
-pub fn Router.fallback0<R: IntoResponse>(mut r: Router, handler: () -> R) {
+pub fn Router.fallback0<R: IntoResponse + std.Storable>(mut r: Router, handler: () -> R) {
     if r.reaches_fallback(false) { r.out = .Some(handler().into_response()) }
 }
 
 /// Answers the requests under the current prefix whose path has routes, but none for their
 /// method, in place of `405 Method Not Allowed`. A `405` it gives gets the `Allow` header of the
 /// path unless it sets one.
-pub fn Router.method_not_allowed_fallback<A: FromRequest, R: IntoResponse>(mut r: Router, handler: A -> R) {
+pub fn Router.method_not_allowed_fallback<A: FromRequest, R: IntoResponse + std.Storable>(mut r: Router, handler: A -> R) {
     if r.reaches_fallback(true) { r.out = .Some(run_handler(mut r.req, handler)) }
 }
 
 /// [[Router.method_not_allowed_fallback]] with a handler that takes no extractor.
-pub fn Router.method_not_allowed_fallback0<R: IntoResponse>(mut r: Router, handler: () -> R) {
+pub fn Router.method_not_allowed_fallback0<R: IntoResponse + std.Storable>(mut r: Router, handler: () -> R) {
     if r.reaches_fallback(true) { r.out = .Some(handler().into_response()) }
 }
 
 /// Extracts `A` and answers with `handler`, or with the rejection.
-priv fn run_handler<A: FromRequest, R: IntoResponse>(mut req: Request, handler: A -> R) -> Response {
+priv fn run_handler<A: FromRequest, R: IntoResponse + std.Storable>(mut req: Request, handler: A -> R) -> Response {
     match try A.from_request(mut req) {
         .Ok(a) => handler(a).into_response(),
         .Err(e) => e.into_response(),

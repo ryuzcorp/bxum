@@ -121,7 +121,7 @@ priv const TURN_BYTES: u64 = 65_536
 /// The functions of one connection never run at the same time. They take a worker while they run,
 /// like any handler. When a server gives up on its drain (see `bxum.server.ServeConfig`),
 /// `on_close` may not come.
-pub fn websocket_events<A: bxum.FromRequest, S: bind.Pack>(
+pub fn websocket_events<A: bxum.FromRequest, S: bind.Pack + std.Storable>(
     mut r: bxum.Router,
     path: str,
     options: EventOptions,

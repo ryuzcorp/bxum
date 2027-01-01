@@ -1,7 +1,7 @@
 namespace postgres
 
 test "a database that is not there is a 500" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } {
         let db = Db.new("postgres://postgres@127.0.0.1:1/postgres?sslmode=disable")?
         defer db.close()
         // More often than there are connections: each gives its place back.

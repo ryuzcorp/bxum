@@ -70,7 +70,7 @@ pub fn listen_unix(path: str) -> Listener needs { std.sys.Unix } fails { ServeEr
 /// hands it over (`LISTEN_FDS` and `LISTEN_PID`), and tools that restart a program on changes do. Clients
 /// that connect during a restart then wait instead of being refused. `.None` without one; it is
 /// given out once, so call this at the start.
-pub fn listen_inherited() -> Option<Listener> needs { std.sys.Env, std.sys.Net, std.sys.Process } {
+pub fn listen_inherited() -> Option<Listener> needs { std.sys.Env, std.sys.Net, std.sys.Process, std.os.Libc } {
     let count = std.sys.Env.var("LISTEN_FDS") ?? ""
     if (std.text.parse_u64(count) ?? 0) == 0 { return .None }
     // Other tools leave the process id out, as they do not know it.

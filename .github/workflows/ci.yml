@@ -38,11 +38,11 @@ jobs:
           persist-credentials: false
       - name: Install Blood
         env:
-          VERSION: 0.0.25
+          VERSION: 0.0.30
         run: |
           case $(uname -m) in
-            x86_64) arch=x86_64 sha256=0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 ;;
-            aarch64) arch=arm64 sha256=68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249 ;;
+            x86_64) arch=x86_64 sha256=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab ;;
+            aarch64) arch=arm64 sha256=db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387 ;;
           esac
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld
